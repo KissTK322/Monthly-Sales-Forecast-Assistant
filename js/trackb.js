@@ -231,6 +231,321 @@
     return saved;
   }
 
+  /* ---------- page: order tracking + incoming stock ---------- */
+
+  const ORDER_STEP_LABELS = {
+    received: ['Order received', 'รับออเดอร์'],
+    production: ['Production (roll / foam)', 'ผลิต (รีดลอน/ฉีดโฟม)'],
+    ready: ['Ready to ship', 'พร้อมส่ง'],
+    shipping: ['Out for delivery', 'กำลังส่ง'],
+    delivered: ['Delivered', 'ส่งแล้ว'],
+  };
+  const PO_STEP_LABELS = {
+    ordered: ['Ordered', 'สั่งแล้ว'],
+    in_transit: ['In transit', 'กำลังขนส่ง'],
+    arrived: ['Arrived, not counted', 'มาถึงแต่ยังไม่นับ'],
+    received: ['Received into stock', 'รับเข้าสต็อกแล้ว'],
+  };
+  const PAYMENT_LABELS = { unpaid: ['Not paid', 'ยังไม่จ่าย'], deposit: ['Deposit paid', 'มัดจำแล้ว'], paid: ['Paid in full', 'จ่ายครบ'] };
+  const PAY_METHOD_LABELS = { cash: ['Cash', 'เงินสด'], transfer: ['Transfer', 'โอน'], cheque: ['Cheque', 'เช็ค'], credit: ['Credit', 'เครดิต'] };
+  const DELIVERY_LABELS = { shop_truck: ['Shop truck', 'รถร้าน'], pickup: ['Customer pickup', 'ลูกค้ารับเอง'], courier: ['External carrier', 'ขนส่งภายนอก'] };
+  const lbl = (map, key) => (map[key] ? t(map[key][0], map[key][1]) : key || '—');
+
+  const KINDS = {
+    order: { collection: 'orders', steps: () => SQ().ORDER_STEPS, labels: ORDER_STEP_LABELS, entity: 'order' },
+    po: { collection: 'purchase_orders', steps: () => SQ().PO_STEPS, labels: PO_STEP_LABELS, entity: 'purchase_order' },
+  };
+  Object.assign(ui, { ordersKind: 'order', ordersView: 'board', ordersSearch: '', openCard: '', newForm: '' });
+
+  /* Who is acting, for the timeline: the signed-in role or salesperson. */
+  function actor() {
+    if (isSales()) return C.personName(C.state.identity);
+    return isManagement() ? t('Management', 'ผู้บริหาร') : t('Sales supervisor', 'หัวหน้าฝ่ายขาย');
+  }
+  function canEditTracker(kind) {
+    return isManagement() || isSupervisor();
+  }
+  function canMoveOrder(order) {
+    return canEditTracker('order') || (isSales() && order.owner === C.state.identity);
+  }
+  function visibleOrders() {
+    const all = S().list('orders');
+    return isSales() ? all.filter((o) => o.owner === C.state.identity) : all;
+  }
+  function daysLabel(n) { return C.num(Math.abs(n)) + ' ' + t(Math.abs(n) === 1 ? 'day' : 'days', 'วัน'); }
+
+  function urgencyNote(order, today) {
+    const u = SQ().orderUrgency(order, today);
+    if (u === 'normal') return { u, text: '' };
+    const lateDelivery = order.status !== 'delivered' && order.delivery_date && order.delivery_date < today;
+    const payLate = order.payment_due && order.payment !== 'paid' && order.payment_due < today;
+    const parts = [];
+    if (lateDelivery) parts.push(t('Delivery overdue ', 'เลยนัดส่ง ') + daysLabel(SQ().daysBetween(order.delivery_date, today)));
+    if (payLate) parts.push(t('Payment overdue ', 'ค้างจ่ายเกินกำหนด ') + daysLabel(SQ().daysBetween(order.payment_due, today)));
+    if (!parts.length) parts.push(t('Due today', 'ครบกำหนดวันนี้'));
+    return { u, text: parts.join(' · ') };
+  }
+  function poLead(po) {
+    const e = extraFor(po.sku) || {};
+    return po.lead_days ?? e.lead_days ?? (SQ().isSpecialOrder(po.sku, rules()) ? rules().lead_days_special : rules().lead_days_normal);
+  }
+  function poExpected(po) { return po.ordered_at ? SQ().shiftDate(po.ordered_at.slice(0, 10), poLead(po)) : null; }
+
+  function stepper(kind, current) {
+    const steps = KINDS[kind].steps(), at = steps.indexOf(current);
+    return '<ol class="tb-stepper" aria-label="' + esc(t('Progress', 'ความคืบหน้า')) + '">' + steps.map((s, i) =>
+      '<li class="' + (i < at ? 'done' : i === at ? 'current' : '') + '"' + (i === at ? ' aria-current="step"' : '') + '><span class="tb-dot" aria-hidden="true">' + (i < at ? '✓' : '') + '</span><span class="tb-step-label">' + esc(lbl(KINDS[kind].labels, s)) + '</span></li>').join('') + '</ol>';
+  }
+
+  function paymentBadge(o) {
+    const due = SQ().balanceDue(o);
+    let text = lbl(PAYMENT_LABELS, o.payment || 'unpaid');
+    if (o.payment === 'deposit') text += due === null ? t(' · total not entered, balance unknown', ' · ยังไม่ใส่ยอดรวม คำนวณยอดค้างไม่ได้') : t(' · balance ', ' · ค้าง ') + C.money(due);
+    if (o.pay_method) text += ' · ' + lbl(PAY_METHOD_LABELS, o.pay_method);
+    return '<span class="tb-badge tb-pay-' + esc(o.payment || 'unpaid') + '">' + esc(text) + '</span>';
+  }
+  function deliveryBadge(o) {
+    return '<span class="tb-badge tb-ship">' + esc(lbl(DELIVERY_LABELS, o.delivery_method) + (o.delivery_date ? ' · ' + nowLabel(o.delivery_date) : '')) + '</span>';
+  }
+
+  function timelineHtml(kind, id) {
+    const events = S().eventsFor(KINDS[kind].entity, id);
+    if (!events.length) return '<p class="note">' + t('No history yet.', 'ยังไม่มีประวัติ') + '</p>';
+    const labels = KINDS[kind].labels;
+    return '<ol class="tb-timeline">' + events.slice().reverse().map((e) => {
+      const when = new Date(e.at);
+      const time = Number.isNaN(when.getTime()) ? e.at : when.toLocaleString(C.state.lang === 'th' ? 'th-TH-u-ca-gregory' : 'en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+      const move = e.from === e.to ? t('Note', 'หมายเหตุ') : (e.from ? lbl(labels, e.from) + ' → ' : t('Created: ', 'สร้าง: ')) + lbl(labels, e.to);
+      return '<li><span class="tb-tl-time">' + esc(time) + '</span><span class="tb-tl-who">' + esc(e.by || '—') + '</span><span class="tb-tl-move">' + esc(move) + '</span>' + (e.note ? '<span class="tb-tl-note">' + esc(e.note) + '</span>' : '') + '</li>';
+    }).join('') + '</ol>';
+  }
+
+  function orderCard(o, today) {
+    const steps = SQ().ORDER_STEPS, next = SQ().nextStep(steps, o.status), prev = SQ().prevStep(steps, o.status);
+    const { u, text } = urgencyNote(o, today), open = ui.openCard === 'order:' + o.id, mayMove = canMoveOrder(o);
+    return '<article class="tb-card tb-urgent-' + u + (open ? ' open' : '') + '" data-tb="card-toggle" data-kind="order" data-id="' + esc(o.id) + '" tabindex="0" aria-expanded="' + open + '">' +
+      '<header class="tb-card-head"><strong>' + esc(o.id) + '</strong><span class="tb-card-who">' + esc(o.customer || '—') + '</span>' +
+      (o.owner ? '<small class="muted">' + esc(C.personName(o.owner)) + '</small>' : '') + '</header>' +
+      (text ? '<p class="tb-urgency">' + esc(text) + '</p>' : '') +
+      stepper('order', o.status) +
+      '<div class="tb-badges">' + paymentBadge(o) + deliveryBadge(o) + (o.total !== null && o.total !== undefined && o.total !== '' ? '<span class="tb-badge">' + esc(C.money(Number(o.total))) + '</span>' : '') + '</div>' +
+      (mayMove ? '<div class="tb-actions">' +
+        (next ? '<button type="button" class="button tb-next" data-tb="step-next" data-kind="order" data-id="' + esc(o.id) + '">' + esc(t('Next: ', 'ขั้นต่อไป: ') + lbl(ORDER_STEP_LABELS, next)) + ' →</button>' : '<span class="tb-done">✓ ' + t('Complete', 'เสร็จสิ้น') + '</span>') +
+        (prev ? '<button type="button" class="button secondary tb-back" data-tb="step-back" data-kind="order" data-id="' + esc(o.id) + '" aria-label="' + esc(t('Back to ', 'ย้อนไป ') + lbl(ORDER_STEP_LABELS, prev)) + '">↶</button>' : '') + '</div>' : '') +
+      (open ? '<div class="tb-card-more">' + (canEditTracker('order') ? orderEditForm(o) : '') + noteForm('order', o.id, mayMove) + '<h4>' + t('History', 'ประวัติ') + '</h4>' + timelineHtml('order', o.id) + '</div>' : '') +
+      '</article>';
+  }
+
+  function poCard(p, today) {
+    const steps = SQ().PO_STEPS, next = SQ().nextStep(steps, p.status), prev = SQ().prevStep(steps, p.status);
+    const lead = poLead(p), late = SQ().poLate(p, today, lead), expected = poExpected(p), open = ui.openCard === 'po:' + p.id;
+    const u = late ? 'red' : p.status !== 'received' && expected === today ? 'orange' : 'normal';
+    return '<article class="tb-card tb-urgent-' + u + (open ? ' open' : '') + '" data-tb="card-toggle" data-kind="po" data-id="' + esc(p.id) + '" tabindex="0" aria-expanded="' + open + '">' +
+      '<header class="tb-card-head"><strong>' + esc(p.id) + '</strong><span class="tb-card-who">' + esc(p.sku) + ' · ' + esc(productLabel(p.sku)) + '</span>' + (p.supplier ? '<small class="muted">' + esc(p.supplier) + '</small>' : '') + '</header>' +
+      (late ? '<p class="tb-urgency">' + esc(t('Late: expected ', 'มาช้ากว่ากำหนด: ควรถึง ') + nowLabel(expected) + ' (' + t('lead ', 'lead ') + daysLabel(lead) + ')') + '</p>' : '') +
+      stepper('po', p.status) +
+      '<div class="tb-badges"><span class="tb-badge">' + esc(C.num(Number(p.qty) || 0, 2) + ' ' + productUnit(p.sku)) + '</span><span class="tb-badge tb-ship">' + esc(t('Ordered ', 'สั่ง ') + nowLabel(p.ordered_at) + (expected && p.status !== 'received' ? t(' · due ', ' · ควรถึง ') + nowLabel(expected) : '')) + '</span>' +
+      (p.status === 'received' && p.stock_added === false ? '<span class="tb-badge tb-pay-unpaid">' + esc(t('Stock not updated: no stock count for this SKU', 'ยังไม่บวกสต็อก: SKU นี้ยังไม่มียอดนับ')) + '</span>' : '') + '</div>' +
+      (canEditTracker('po') ? '<div class="tb-actions">' +
+        (next ? '<button type="button" class="button tb-next" data-tb="step-next" data-kind="po" data-id="' + esc(p.id) + '">' + esc(t('Next: ', 'ขั้นต่อไป: ') + lbl(PO_STEP_LABELS, next)) + ' →</button>' : '<span class="tb-done">✓ ' + t('In stock', 'เข้าสต็อกแล้ว') + '</span>') +
+        (prev ? '<button type="button" class="button secondary tb-back" data-tb="step-back" data-kind="po" data-id="' + esc(p.id) + '" aria-label="' + esc(t('Back to ', 'ย้อนไป ') + lbl(PO_STEP_LABELS, prev)) + '">↶</button>' : '') + '</div>' : '') +
+      (open ? '<div class="tb-card-more">' + noteForm('po', p.id, canEditTracker('po')) + '<h4>' + t('History', 'ประวัติ') + '</h4>' + timelineHtml('po', p.id) + '</div>' : '') +
+      '</article>';
+  }
+
+  function options(map, selected, blank) {
+    return (blank ? '<option value="">' + esc(blank) + '</option>' : '') + Object.keys(map).map((k) => '<option value="' + k + '"' + (k === selected ? ' selected' : '') + '>' + esc(lbl(map, k)) + '</option>').join('');
+  }
+  function ownerOptions(selected) {
+    return '<option value="">' + esc(t('Not assigned', 'ยังไม่ระบุ')) + '</option>' + C.activePeople().map((p) => '<option value="' + esc(p.id) + '"' + (p.id === selected ? ' selected' : '') + '>' + esc(C.personName(p.id)) + '</option>').join('');
+  }
+  function noteForm(kind, id, allowed) {
+    if (!allowed) return '';
+    return '<form class="tb-note-form" data-tb-form="note" data-kind="' + kind + '" data-id="' + esc(id) + '"><label>' + t('Add a note', 'เพิ่มหมายเหตุ') + '<input name="note" maxlength="300" autocomplete="off"></label><button class="button secondary" type="submit">' + t('Save note', 'บันทึก') + '</button></form>';
+  }
+  function orderEditForm(o) {
+    return '<form class="tb-form tb-edit" data-tb-form="order-edit" data-id="' + esc(o.id) + '">' +
+      '<label>' + t('Payment', 'การจ่ายเงิน') + '<select name="payment">' + options(PAYMENT_LABELS, o.payment || 'unpaid') + '</select></label>' +
+      '<label>' + t('Paid by', 'วิธีจ่าย') + '<select name="pay_method">' + options(PAY_METHOD_LABELS, o.pay_method || '', t('Not set', 'ยังไม่ระบุ')) + '</select></label>' +
+      '<label>' + t('Order total (baht)', 'ยอดรวม (บาท)') + '<input name="total" type="number" min="0" step="0.01" inputmode="decimal" value="' + esc(o.total ?? '') + '"></label>' +
+      '<label>' + t('Deposit (baht)', 'มัดจำ (บาท)') + '<input name="deposit_amount" type="number" min="0" step="0.01" inputmode="decimal" value="' + esc(o.deposit_amount ?? '') + '"></label>' +
+      '<label>' + t('Payment due', 'กำหนดจ่าย') + '<input name="payment_due" type="date" value="' + esc(o.payment_due || '') + '"></label>' +
+      '<label>' + t('Delivery date', 'วันนัดส่ง') + '<input name="delivery_date" type="date" value="' + esc(o.delivery_date || '') + '"></label>' +
+      '<label>' + t('Delivery', 'วิธีส่ง') + '<select name="delivery_method">' + options(DELIVERY_LABELS, o.delivery_method) + '</select></label>' +
+      '<label>' + t('Salesperson', 'พนักงานขาย') + '<select name="owner">' + ownerOptions(o.owner) + '</select></label>' +
+      '<button class="button" type="submit">' + t('Save changes', 'บันทึกการแก้ไข') + '</button></form>';
+  }
+  function newOrderForm() {
+    const names = C.customerNames ? C.customerNames() : [];
+    return C.panel(t('New order', 'สร้างออเดอร์ใหม่'), '<form class="tb-form" data-tb-form="order-new">' +
+      '<label>' + t('Customer', 'ลูกค้า') + ' *<input name="customer" required list="tb-customers" autocomplete="off"></label><datalist id="tb-customers">' + names.map((n) => '<option value="' + esc(n) + '">').join('') + '</datalist>' +
+      '<label>' + t('Delivery date', 'วันนัดส่ง') + ' *<input name="delivery_date" type="date" required value="' + esc(todayIso()) + '"></label>' +
+      '<label>' + t('Delivery', 'วิธีส่ง') + ' *<select name="delivery_method" required>' + options(DELIVERY_LABELS, 'shop_truck') + '</select></label>' +
+      '<label>' + t('Salesperson', 'พนักงานขาย') + '<select name="owner">' + ownerOptions('') + '</select></label>' +
+      '<label>' + t('Order total (baht, optional)', 'ยอดรวม (บาท ใส่ทีหลังได้)') + '<input name="total" type="number" min="0" step="0.01" inputmode="decimal"></label>' +
+      '<div class="tb-form-actions"><button class="button" type="submit">' + t('Create order', 'สร้างออเดอร์') + '</button><button class="button secondary" type="button" data-tb="new-close">' + t('Cancel', 'ยกเลิก') + '</button></div></form>');
+  }
+  function newPoForm(prefill) {
+    const skus = soldSkus().filter((x) => !SQ().isService(x.sku));
+    return C.panel(t('New purchase order', 'สร้างใบสั่งซื้อ'), '<form class="tb-form" data-tb-form="po-new">' +
+      '<label>' + t('SKU', 'รหัสสินค้า') + ' *<input name="sku" required list="tb-skus" autocomplete="off" value="' + esc(prefill?.sku || '') + '"></label><datalist id="tb-skus">' + skus.map((x) => '<option value="' + esc(x.sku) + '">' + esc(productLabel(x.sku)) + '</option>').join('') + '</datalist>' +
+      '<label>' + t('Quantity', 'จำนวน') + ' *<input name="qty" type="number" min="0.01" step="any" inputmode="decimal" required value="' + esc(prefill?.qty ?? '') + '"></label>' +
+      '<label>' + t('Ordered on', 'วันที่สั่ง') + '<input name="ordered_at" type="date" value="' + esc(todayIso()) + '"></label>' +
+      '<label>' + t('Supplier (optional)', 'ผู้ขาย (ไม่บังคับ)') + '<input name="supplier" autocomplete="off"></label>' +
+      '<div class="tb-form-actions"><button class="button" type="submit">' + t('Create purchase order', 'สร้างใบสั่งซื้อ') + '</button><button class="button secondary" type="button" data-tb="new-close">' + t('Cancel', 'ยกเลิก') + '</button></div></form>');
+  }
+
+  function trackerBoard(kind, items, today) {
+    const steps = KINDS[kind].steps(), card = kind === 'order' ? orderCard : poCard;
+    return '<div class="tb-board" role="region" aria-label="' + esc(t('Board, scroll sideways', 'กระดาน เลื่อนแนวนอนได้')) + '" tabindex="0">' + steps.map((s) => {
+      const list = items.filter((x) => x.status === s);
+      return '<section class="tb-col"><h3>' + esc(lbl(KINDS[kind].labels, s)) + ' <span class="tb-count">' + C.num(list.length) + '</span></h3>' +
+        (list.length ? list.map((x) => card(x, today)).join('') : '<p class="tb-col-empty">' + t('Nothing here', 'ไม่มีรายการ') + '</p>') + '</section>';
+    }).join('') + '</div>';
+  }
+  function urgencyRank(x, today, kind) {
+    if (kind === 'order') { const u = SQ().orderUrgency(x, today); return u === 'red' ? 0 : u === 'orange' ? 1 : 2; }
+    return SQ().poLate(x, today, poLead(x)) ? 0 : 2;
+  }
+
+  function ordersView() {
+    const today = todayIso(), kind = isSales() ? 'order' : ui.ordersKind;
+    const head = C.heading(t('Tracking', 'ติดตามงาน'), kind === 'order' ? t('Customer orders', 'ติดตามออเดอร์ลูกค้า') : t('Incoming stock', 'ติดตามของสั่งเข้า'),
+      isSales() ? t('Your own orders. Tap "Next" to move an order along; tap a card for its history.', 'ออเดอร์ของคุณเอง กด "ขั้นต่อไป" เพื่อเลื่อนสถานะ แตะการ์ดเพื่อดูประวัติ')
+        : t('Tap "Next" to move one step; going back asks first. Tap a card for its history.', 'กด "ขั้นต่อไป" เพื่อเลื่อนหนึ่งขั้น ย้อนกลับต้องยืนยันก่อน แตะการ์ดเพื่อดูประวัติ'));
+    const all = kind === 'order' ? visibleOrders() : S().list('purchase_orders');
+    const q = ui.ordersSearch.trim().toLowerCase();
+    const items = q ? all.filter((x) => String(x.id).toLowerCase().includes(q) || String(kind === 'order' ? x.customer : x.sku + ' ' + productLabel(x.sku)).toLowerCase().includes(q)) : all;
+    items.sort((a, b) => urgencyRank(a, today, kind) - urgencyRank(b, today, kind) || String(a.delivery_date || a.ordered_at || '').localeCompare(String(b.delivery_date || b.ordered_at || '')) || String(a.id).localeCompare(String(b.id)));
+
+    const kindSwitch = isSales() ? '' : '<div class="tb-seg" role="group" aria-label="' + esc(t('What to track', 'ติดตามอะไร')) + '">' +
+      '<button type="button" data-tb="orders-kind" data-kind="order" aria-pressed="' + (kind === 'order') + '">' + t('Customer orders', 'ออเดอร์ลูกค้า') + '</button>' +
+      '<button type="button" data-tb="orders-kind" data-kind="po" aria-pressed="' + (kind === 'po') + '">' + t('Incoming stock', 'ของสั่งเข้า') + '</button></div>';
+    const viewSwitch = '<div class="tb-seg" role="group" aria-label="' + esc(t('View', 'มุมมอง')) + '">' +
+      '<button type="button" data-tb="orders-view" data-view="board" aria-pressed="' + (ui.ordersView === 'board') + '">' + t('Board', 'กระดาน') + '</button>' +
+      '<button type="button" data-tb="orders-view" data-view="list" aria-pressed="' + (ui.ordersView === 'list') + '">' + t('List', 'รายการ') + '</button></div>';
+    const newBtn = canEditTracker(kind) ? '<button type="button" class="button" data-tb="new-open" data-kind="' + kind + '">+ ' + (kind === 'order' ? t('New order', 'สร้างออเดอร์') : t('New purchase order', 'สร้างใบสั่งซื้อ')) + '</button>' : '';
+    const search = '<label class="tb-search">' + (kind === 'order' ? t('Search customer or SO number', 'ค้นหาชื่อลูกค้าหรือเลข SO') : t('Search SKU or PO number', 'ค้นหารหัสสินค้าหรือเลข PO')) + '<input id="tb-orders-search" type="search" value="' + esc(ui.ordersSearch) + '" autocomplete="off"></label>';
+    const toolbar = '<div class="tb-toolbar">' + kindSwitch + viewSwitch + newBtn + '</div>' + search;
+    const form = ui.newForm === kind ? (kind === 'order' ? newOrderForm() : newPoForm(ui.poPrefill)) : '';
+
+    const redCount = all.filter((x) => urgencyRank(x, today, kind) === 0 && x.status !== (kind === 'order' ? 'delivered' : 'received')).length;
+    const legend = '<p class="tb-legend"><span class="tb-key tb-key-red"></span>' + (kind === 'order' ? t('Overdue delivery or payment', 'เลยนัดส่งหรือค้างจ่ายเกินกำหนด') : t('Late against lead time', 'มาช้ากว่า lead time')) + (redCount ? ' (' + C.num(redCount) + ')' : '') +
+      (kind === 'order' ? '<span class="tb-key tb-key-orange"></span>' + t('Due today', 'ครบกำหนดวันนี้') : '') + '</p>';
+
+    let body;
+    if (!all.length) body = needsData(kind === 'order' ? (isSales() ? t('You have no orders yet.', 'ยังไม่มีออเดอร์ของคุณ') : t('No orders yet. Create one, or turn a quotation into an order.', 'ยังไม่มีออเดอร์ สร้างใหม่ หรือแปลงจากใบเสนอราคา')) : t('No purchase orders yet. Create one here or from Stock → Order today.', 'ยังไม่มีใบสั่งซื้อ สร้างที่นี่หรือจากหน้าสต็อก → ต้องสั่งวันนี้'));
+    else if (!items.length) body = '<p class="empty">' + t('Nothing matches the search.', 'ไม่พบรายการที่ตรงกับคำค้น') + '</p>';
+    else if (ui.ordersView === 'board') body = trackerBoard(kind, items, today);
+    else body = '<div class="tb-list">' + items.map((x) => (kind === 'order' ? orderCard : poCard)(x, today)).join('') + '</div>';
+    return head + toolbar + form + legend + body;
+  }
+
+  /* ---------- tracker actions ---------- */
+
+  function moveStep(kind, id, direction) {
+    const k = KINDS[kind], rec = S().get(k.collection, id);
+    if (!rec) return;
+    if (kind === 'order' ? !canMoveOrder(rec) : !canEditTracker('po')) return;
+    const steps = k.steps(), target = direction > 0 ? SQ().nextStep(steps, rec.status) : SQ().prevStep(steps, rec.status);
+    if (!target) return;
+    if (direction < 0 && !root.confirm(t('Move ', 'ย้อน ') + id + t(' back to "', ' กลับไปเป็น "') + lbl(k.labels, target) + t('"?', '" ใช่หรือไม่?'))) return;
+    const next = { ...rec, status: target };
+    let note = direction < 0 ? t('Moved back', 'ย้อนสถานะ') : '';
+    /* Purchase order into stock: add the quantity to the SKU's stock count;
+       moving it back out takes the same quantity off again. */
+    if (kind === 'po' && (target === 'received' || rec.status === 'received')) {
+      const e = extraFor(rec.sku);
+      const qty = Number(rec.qty) || 0;
+      if (target === 'received') {
+        if (e && e.stock_qty !== null && e.stock_qty !== undefined && e.stock_qty !== '') {
+          const at = new Date().toISOString();
+          S().save('products_extra', { ...e, stock_qty: Number(e.stock_qty) + qty, meta: { ...(e.meta || {}), stock_qty: { source: 'manual', at } } });
+          next.stock_added = true; next.received_at = todayIso();
+          note = t('Stock +', 'สต็อก +') + C.num(qty, 2);
+          const lead = poLead(rec);
+          if (SQ().poLate(rec, todayIso(), lead)) note += t(' · arrived late', ' · มาช้ากว่ากำหนด');
+        } else {
+          next.stock_added = false; next.received_at = todayIso();
+          note = t('No stock count for this SKU yet: stock not changed', 'SKU นี้ยังไม่มียอดนับ: ยังไม่บวกสต็อก');
+          C.toast(note);
+        }
+      } else if (rec.stock_added && e && e.stock_qty !== null && e.stock_qty !== undefined) {
+        S().save('products_extra', { ...e, stock_qty: Number(e.stock_qty) - qty });
+        next.stock_added = undefined; next.received_at = undefined;
+        note = t('Moved back · stock −', 'ย้อนสถานะ · สต็อก −') + C.num(qty, 2);
+      }
+    }
+    S().save(k.collection, next);
+    S().addStatusEvent({ entity_type: k.entity, entity_id: id, from: rec.status, to: target, by: actor(), note });
+    C.render();
+    requestAnimationFrame(() => {
+      const card = document.querySelector('.tb-card[data-kind="' + kind + '"][data-id="' + CSS.escape(id) + '"]');
+      card?.querySelector('.tb-next,.tb-done')?.focus({ preventScroll: true });
+      if (root.Motion && card) card.classList.add('tb-moved');
+    });
+  }
+
+  function formValues(form) {
+    const out = {};
+    for (const el of form.elements) if (el.name) out[el.name] = el.value.trim();
+    return out;
+  }
+  const numOrNull = (v) => (v === '' || v === undefined ? null : Number.isFinite(Number(v)) && Number(v) >= 0 ? Number(v) : NaN);
+
+  function submitForm(form) {
+    const kind = form.dataset.tbForm, v = formValues(form);
+    if (kind === 'note') {
+      const k = KINDS[form.dataset.kind], rec = S().get(k.collection, form.dataset.id);
+      if (!rec || !v.note) return;
+      if (form.dataset.kind === 'order' ? !canMoveOrder(rec) : !canEditTracker('po')) return;
+      S().addStatusEvent({ entity_type: k.entity, entity_id: rec.id, from: rec.status, to: rec.status, by: actor(), note: v.note });
+      C.render();
+      return;
+    }
+    if (kind === 'order-new') {
+      if (!canEditTracker('order')) return;
+      if (!v.customer || !v.delivery_date || !v.delivery_method) return C.toast(t('Customer, delivery date and delivery method are needed.', 'ต้องมีลูกค้า วันนัดส่ง และวิธีส่ง'));
+      const total = numOrNull(v.total);
+      if (Number.isNaN(total)) return C.toast(t('The total must be a number.', 'ยอดรวมต้องเป็นตัวเลข'));
+      const o = S().save('orders', { customer: v.customer, owner: v.owner || '', delivery_date: v.delivery_date, delivery_method: v.delivery_method, status: 'received', payment: 'unpaid', total });
+      S().addStatusEvent({ entity_type: 'order', entity_id: o.id, from: null, to: 'received', by: actor() });
+      ui.newForm = ''; ui.openCard = 'order:' + o.id;
+      C.toast(t('Order created: ', 'สร้างออเดอร์แล้ว: ') + o.id);
+      C.render();
+      return;
+    }
+    if (kind === 'order-edit') {
+      if (!canEditTracker('order')) return;
+      const rec = S().get('orders', form.dataset.id);
+      if (!rec) return;
+      const total = numOrNull(v.total), deposit = numOrNull(v.deposit_amount);
+      if (Number.isNaN(total) || Number.isNaN(deposit)) return C.toast(t('Amounts must be numbers of 0 or more.', 'ยอดเงินต้องเป็นตัวเลขตั้งแต่ 0'));
+      const next = { ...rec, payment: v.payment, pay_method: v.pay_method, total, deposit_amount: deposit, payment_due: v.payment_due || '', delivery_date: v.delivery_date || rec.delivery_date, delivery_method: v.delivery_method, owner: v.owner };
+      S().save('orders', next);
+      if (rec.payment !== next.payment) S().addStatusEvent({ entity_type: 'order', entity_id: rec.id, from: rec.status, to: rec.status, by: actor(), note: t('Payment: ', 'การจ่ายเงิน: ') + lbl(PAYMENT_LABELS, rec.payment || 'unpaid') + ' → ' + lbl(PAYMENT_LABELS, next.payment) });
+      C.toast(t('Saved.', 'บันทึกแล้ว'));
+      C.render();
+      return;
+    }
+    if (kind === 'po-new') {
+      if (!canEditTracker('po')) return;
+      const sku = v.sku.toUpperCase(), qty = Number(v.qty);
+      if (!C.bySku(sku)) return C.toast(t('Unknown SKU: ', 'ไม่พบรหัสสินค้า: ') + sku);
+      if (!(qty > 0)) return C.toast(t('Quantity must be more than 0.', 'จำนวนต้องมากกว่า 0'));
+      const po = createPurchaseOrder(sku, qty, v.ordered_at || todayIso(), v.supplier);
+      ui.newForm = ''; ui.poPrefill = null; ui.openCard = 'po:' + po.id;
+      C.toast(t('Purchase order created: ', 'สร้างใบสั่งซื้อแล้ว: ') + po.id);
+      C.render();
+    }
+  }
+  function createPurchaseOrder(sku, qty, orderedAt, supplier) {
+    const lead = poLead({ sku });
+    const po = S().save('purchase_orders', { sku, qty, status: 'ordered', ordered_at: orderedAt, lead_days: lead, supplier: supplier || '' });
+    S().addStatusEvent({ entity_type: 'purchase_order', entity_id: po.id, from: null, to: 'ordered', by: actor() });
+    return po;
+  }
+
   /* ---------- events ---------- */
 
   function bind() {
@@ -261,10 +576,48 @@
         if (box) { box.focus(); box.setSelectionRange(box.value.length, box.value.length); }
       }, 200);
     });
+    document.addEventListener('submit', (e) => {
+      const form = e.target.closest && e.target.closest('form[data-tb-form]');
+      if (!form) return;
+      e.preventDefault();
+      submitForm(form);
+    });
+    let ordersTimer = null;
+    document.addEventListener('input', (e) => {
+      if (e.target.id !== 'tb-orders-search') return;
+      clearTimeout(ordersTimer);
+      ordersTimer = setTimeout(() => {
+        ui.ordersSearch = e.target.value;
+        C.render();
+        const box = document.getElementById('tb-orders-search');
+        if (box) { box.focus(); box.setSelectionRange(box.value.length, box.value.length); }
+      }, 200);
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      const card = e.target.matches && e.target.matches('.tb-card[data-tb="card-toggle"]') ? e.target : null;
+      if (!card) return;
+      e.preventDefault();
+      ui.openCard = ui.openCard === card.dataset.kind + ':' + card.dataset.id ? '' : card.dataset.kind + ':' + card.dataset.id;
+      C.render();
+    });
     document.addEventListener('click', (e) => {
       const b = e.target.closest && e.target.closest('[data-tb]');
       if (!b || b.disabled) return;
       const action = b.dataset.tb;
+      /* A tap inside an open card's form or on its buttons is not a card toggle. */
+      if (action === 'card-toggle' && e.target.closest('form,button,input,select,label,a')) return;
+      if (action === 'card-toggle') {
+        const key = b.dataset.kind + ':' + b.dataset.id;
+        ui.openCard = ui.openCard === key ? '' : key;
+        C.render();
+        return;
+      }
+      if (action === 'step-next' || action === 'step-back') { moveStep(b.dataset.kind, b.dataset.id, action === 'step-next' ? 1 : -1); return; }
+      if (action === 'orders-kind') { ui.ordersKind = b.dataset.kind; ui.ordersSearch = ''; ui.newForm = ''; ui.openCard = ''; C.render(); return; }
+      if (action === 'orders-view') { ui.ordersView = b.dataset.view; C.render(); return; }
+      if (action === 'new-open') { ui.newForm = b.dataset.kind; C.render(); requestAnimationFrame(() => document.querySelector('form[data-tb-form$="-new"] input')?.focus()); return; }
+      if (action === 'new-close') { ui.newForm = ''; ui.poPrefill = null; C.render(); return; }
       if (action === 'cost-page') {
         ui.costPage += Number(b.dataset.step);
         C.render();
@@ -276,7 +629,8 @@
 
   /* ---------- public ---------- */
 
-  const VIEWS = { costs: costsView };
+  const VIEWS = { orders: ordersView, costs: costsView };
+  enable('orders', ['management', 'supervisor', 'sales']);
   enable('costs', ['management', 'supervisor']);
 
   const TrackB = {
@@ -290,6 +644,7 @@
       return VIEWS[id]();
     },
     applyStockFileRows,
+    createPurchaseOrder,
     rules,
     canSeeCost,
   };

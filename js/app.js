@@ -1272,6 +1272,7 @@ window.TrackB?.init({
  personName:id=>{const p=data.salespeople.find(x=>x.id===id);return p?name(p):id},
  lastSaleDate:()=>{let last='';for(const r of data.sales)if(r.date>last)last=r.date;return last},
  groupLabel,isUnlocked:()=>unlocked,
+ customerNames:()=>[...new Set(data.customers.map(c=>name(c)).filter(Boolean))].sort((x,y)=>x.localeCompare(y,'th')),
 });
 render();
 /* The store loads from the device in the background; show its records once it has. */
