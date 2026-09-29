@@ -809,3 +809,21 @@ html.tb-demo nav{top:var(--demo-bar-h,52px)}
 .tb-compare th,.tb-compare td{padding:6px 12px;text-align:right;border-bottom:1px solid var(--line)}
 .tb-compare th:first-child{text-align:left;color:var(--muted);font-weight:600}
 .tb-compare td:last-child{font-weight:700}
+/* The totals rows are flex; the popover inside them must not be. */
+.tb-totals .tb-why-body{display:block;border-bottom:1px solid var(--line)}
+.tb-why-body>strong{display:block}
+/* Phones: each quotation line is a card (price and its history full width). */
+@media(max-width:700px){
+ .tb-qtable,.tb-qtable tbody{display:block;width:100%}
+ .tb-qtable thead{display:none}
+ .tb-qtable tr.tb-qline{display:grid;grid-template-columns:1fr 1fr;gap:4px 12px;padding:10px 0 10px 10px;border-bottom:1px solid var(--line)}
+ .tb-qtable td{display:block;border:0;padding:2px 0;min-width:0}
+ .tb-qtable td.tb-sku{grid-column:1/-1;position:static;background:none}
+ .tb-qtable td.tb-qprice,.tb-qtable td.tb-qcheck{grid-column:1/-1}
+ .tb-qtable td[data-label]::before{content:attr(data-label);display:block;font-size:11.5px;font-weight:700;color:var(--muted)}
+ .tb-qtable td:last-child:not([data-label]){grid-column:2;justify-self:end;grid-row:1}
+ .tb-qtable .tb-input{max-width:none}
+ .tb-grid-wrap:has(.tb-qtable){overflow:visible}
+}
+@media(max-width:700px){.tb-qtable td.tb-sku{grid-column:1;grid-row:1}.tb-qtable td:last-child:not([data-label]){grid-column:2;grid-row:1}}
+@media(max-width:700px){.tb-qtable tr.tb-qline{padding-left:0}.tb-qtable td.tb-sku{padding-left:12px}}
