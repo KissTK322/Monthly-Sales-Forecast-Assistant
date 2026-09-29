@@ -184,9 +184,9 @@
       t('SKUs have a cost', 'SKU กรอกต้นทุนแล้ว') + '</p>';
   }
 
-  function costsView() {
+  function costsView(embedded) {
     const list = soldSkus();
-    const head = C.heading(t('Data entry', 'กรอกข้อมูล'), t('Cost and stock by SKU', 'ต้นทุนและสต็อกรายสินค้า'),
+    const head = embedded ? '' : C.heading(t('Data entry', 'กรอกข้อมูล'), t('Cost and stock by SKU', 'ต้นทุนและสต็อกรายสินค้า'),
       t('Only SKUs that really sold are listed, best sellers first. Type in a cell and press Enter; nothing is sent anywhere.', 'แสดงเฉพาะ SKU ที่เคยขายจริง ขายดีขึ้นก่อน พิมพ์ในช่องแล้วกด Enter ข้อมูลอยู่ในเครื่องนี้เท่านั้น'));
     if (!list.length) return head + needsData(t('Import the Express sales files first: this page lists the SKUs that sold.', 'นำเข้าไฟล์ขายจาก Express ก่อน หน้านี้จะแสดง SKU ที่เคยขาย'));
     const extras = extrasMap();
@@ -228,6 +228,7 @@
       : '';
 
     return head +
+      (embedded ? '<p class="note">' + t('Only SKUs that really sold are listed, best sellers first. Type in a cell and press Enter.', 'แสดงเฉพาะ SKU ที่เคยขายจริง ขายดีขึ้นก่อน พิมพ์ในช่องแล้วกด Enter') + '</p>' : '') +
       C.panel(t('Import a stock file', 'นำเข้าไฟล์สต็อก'), fileBlock) +
       C.panel(t('Cost and stock', 'ต้นทุนและสต็อก'),
         costCounter(list, extras) +
@@ -399,7 +400,7 @@
       '<div class="tb-badges">' + paymentBadge(o) + deliveryBadge(o) + (o.total !== null && o.total !== undefined && o.total !== '' ? '<span class="tb-badge">' + esc(C.money(Number(o.total))) + '</span>' : '') + '</div>' +
       (mayMove ? '<div class="tb-actions">' +
         (next ? '<button type="button" class="button tb-next" data-tb="step-next" data-kind="order" data-id="' + esc(o.id) + '">' + esc(t('Next: ', 'ขั้นต่อไป: ') + lbl(ORDER_STEP_LABELS, next)) + ' →</button>' : '<span class="tb-done">✓ ' + t('Complete', 'เสร็จสิ้น') + '</span>') +
-        (prev ? '<button type="button" class="button secondary tb-back" data-tb="step-back" data-kind="order" data-id="' + esc(o.id) + '" aria-label="' + esc(t('Back to ', 'ย้อนไป ') + lbl(ORDER_STEP_LABELS, prev)) + '">↶</button>' : '') + '</div>' : '') +
+        (prev ? '<button type="button" class="button secondary tb-back" data-tb="step-back" data-kind="order" data-id="' + esc(o.id) + '" aria-label="' + esc(t('Back to ', 'ย้อนไป ') + lbl(ORDER_STEP_LABELS, prev)) + '">↶ ' + t('Back', 'ย้อน') + '</button>' : '') + '</div>' : '') +
       (open ? '<div class="tb-card-more"><div class="tb-more-main">' + (canEditTracker('order') ? orderEditForm(o) : '') + noteForm('order', o.id, mayMove) + '</div><div class="tb-more-side"><h4>' + t('History', 'ประวัติ') + '</h4>' + timelineHtml('order', o.id) + '</div></div>' : '') +
       '</article>';
   }
@@ -416,7 +417,7 @@
       (p.status === 'received' && p.stock_added === false ? '<span class="tb-badge tb-pay-unpaid">' + esc(t('Stock not updated: no stock count for this SKU', 'ยังไม่บวกสต็อก: SKU นี้ยังไม่มียอดนับ')) + '</span>' : '') + '</div>' +
       (canEditTracker('po') ? '<div class="tb-actions">' +
         (next ? '<button type="button" class="button tb-next" data-tb="step-next" data-kind="po" data-id="' + esc(p.id) + '">' + esc(t('Next: ', 'ขั้นต่อไป: ') + lbl(PO_STEP_LABELS, next)) + ' →</button>' : '<span class="tb-done">✓ ' + t('In stock', 'เข้าสต็อกแล้ว') + '</span>') +
-        (prev ? '<button type="button" class="button secondary tb-back" data-tb="step-back" data-kind="po" data-id="' + esc(p.id) + '" aria-label="' + esc(t('Back to ', 'ย้อนไป ') + lbl(PO_STEP_LABELS, prev)) + '">↶</button>' : '') + '</div>' : '') +
+        (prev ? '<button type="button" class="button secondary tb-back" data-tb="step-back" data-kind="po" data-id="' + esc(p.id) + '" aria-label="' + esc(t('Back to ', 'ย้อนไป ') + lbl(PO_STEP_LABELS, prev)) + '">↶ ' + t('Back', 'ย้อน') + '</button>' : '') + '</div>' : '') +
       (open ? '<div class="tb-card-more"><div class="tb-more-main">' + noteForm('po', p.id, canEditTracker('po')) + '</div><div class="tb-more-side"><h4>' + t('History', 'ประวัติ') + '</h4>' + timelineHtml('po', p.id) + '</div></div>' : '') +
       '</article>';
   }
@@ -640,11 +641,24 @@
     }));
   }
 
+  /* Stock page tabs: three views of the stock, then the two places where
+     the numbers behind them are kept (cost & stock entry, rules). */
+  function stockTabBar(counts, extraTabs) {
+    const views = [['health', t('Stock health', 'สุขภาพสต็อก'), counts.health], ['order', t('Order today', 'ต้องสั่งวันนี้'), counts.order], ['push', t('Push to sell', 'ควรเร่งขาย'), counts.push]];
+    const btn = (id, label, n) => '<button type="button" role="tab" data-tb="stock-tab" data-tab-id="' + id + '" aria-selected="' + (ui.stockTab === id) + '" aria-pressed="' + (ui.stockTab === id) + '">' + esc(label) + (n === undefined ? '' : ' <span class="tb-count">' + C.num(n) + '</span>') + '</button>';
+    return '<div class="tb-seg tb-seg-wide" role="tablist" aria-label="' + esc(t('Stock views', 'มุมมองสต็อก')) + '">' + views.map(([id, label, n]) => btn(id, label, n)).join('') +
+      '<span class="tb-seg-sep" aria-hidden="true"></span>' + extraTabs.map(([id, label]) => btn(id, label)).join('') + '</div>';
+  }
   function stockView() {
     const head = C.heading(t('Stock', 'สต็อก'), t('What to reorder and what to push', 'อะไรต้องสั่ง อะไรควรเร่งขาย'),
       t('Usage = quantity sold in the last 90 days of data ÷ 90. Reorder point = usage × lead days + safety stock. Services (groups 77/88/99) are not stock.', 'อัตราใช้ = จำนวนที่ขายใน 90 วันล่าสุดของข้อมูล ÷ 90 จุดสั่งซื้อ = อัตราใช้ × lead time + สต็อกกันขาด ค่าบริการ (กลุ่ม 77/88/99) ไม่นับเป็นสต็อก'));
+    const extraTabs = [['data', t('Cost & stock entry', 'กรอกต้นทุน/สต็อก')], ['rules', t('Rules', 'กฎการคำนวณ')]];
     const all = stockRows();
-    if (!all.length) return head + needsData(t('Import the Express sales files first: stock is worked out for SKUs that sold.', 'นำเข้าไฟล์ขายจาก Express ก่อน ระบบคำนวณสต็อกจาก SKU ที่เคยขาย'));
+    if (ui.stockTab === 'data' || ui.stockTab === 'rules') {
+      const counts = { health: all.filter((x) => x.stock !== null).length, order: all.filter((x) => x.orderToday).length, push: all.filter((x) => x.stock !== null && x.push).length };
+      return head + stockTabBar(counts, extraTabs) + (ui.stockTab === 'data' ? costsView(true) : rulesView(true));
+    }
+    if (!all.length) return head + stockTabBar({ health: 0, order: 0, push: 0 }, extraTabs) + needsData(t('Import the Express sales files first: stock is worked out for SKUs that sold.', 'นำเข้าไฟล์ขายจาก Express ก่อน ระบบคำนวณสต็อกจาก SKU ที่เคยขาย'));
     const seeCost = canSeeCost();
     const withStock = all.filter((x) => x.stock !== null);
     const health = [...withStock].sort(SQ().byRisk);
@@ -652,8 +666,7 @@
     const push = withStock.filter((x) => x.push).sort((a, b) => (b.sunkValue ?? -1) - (a.sunkValue ?? -1) || (b.cover === Infinity) - (a.cover === Infinity) || b.cover - a.cover);
     const incomplete = all.filter((x) => x.missing.length);
     const tabs = [['health', t('Stock health', 'สุขภาพสต็อก'), health.length], ['order', t('Order today', 'ต้องสั่งวันนี้'), order.length], ['push', t('Push to sell', 'ควรเร่งขาย'), push.length]];
-    const tabBar = '<div class="tb-seg tb-seg-wide" role="tablist" aria-label="' + esc(t('Stock views', 'มุมมองสต็อก')) + '">' + tabs.map(([id, label, n]) =>
-      '<button type="button" role="tab" data-tb="stock-tab" data-tab-id="' + id + '" aria-selected="' + (ui.stockTab === id) + '" aria-pressed="' + (ui.stockTab === id) + '">' + esc(label) + ' <span class="tb-count">' + C.num(n) + '</span></button>').join('') + '</div>';
+    const tabBar = stockTabBar({ health: health.length, order: order.length, push: push.length }, extraTabs);
 
     const unit = (sku) => esc(productUnit(sku));
     const skuCell = (x) => '<td class="tb-sku"><strong>' + esc(x.sku) + '</strong><small>' + esc(productLabel(x.sku)) + '</small>' + (x.special ? '<small class="pill">' + t('Made to order', 'สั่งตามออเดอร์') + '</small>' : '') + '</td>';
@@ -682,7 +695,7 @@
       '<p class="note">' + t('These SKUs are missing a cost or a stock count, so they are left out where that number is needed. Nothing is guessed.', 'SKU เหล่านี้ยังไม่มีต้นทุนหรือยอดสต็อก จึงไม่ถูกนำไปคำนวณในส่วนที่ต้องใช้ตัวเลขนั้น ระบบไม่เดาตัวเลขให้') + '</p>' +
       '<ul class="tb-gap-list">' + incomplete.slice(0, 12).map((x) => '<li><strong>' + esc(x.sku) + '</strong> ' + esc(productLabel(x.sku)) + ' — <span class="muted">' + esc(x.missing.map((m) => m === 'cost' ? t('no cost', 'ยังไม่มีต้นทุน') : t('no stock count', 'ยังไม่มียอดสต็อก')).join(', ')) + '</span></li>').join('') + '</ul>' +
       (incomplete.length > 12 ? '<p class="note">' + t('and ', 'และอีก ') + C.num(incomplete.length - 12) + t(' more', ' รายการ') + '</p>' : '') +
-      ((isManagement() || isSupervisor()) ? '<button type="button" class="button" data-tb="goto" data-target="costs">' + t('Go to cost & stock entry', 'ไปกรอกต้นทุน/สต็อก') + ' →</button>' : '')) : '';
+      ((isManagement() || isSupervisor()) ? '<button type="button" class="button" data-tb="stock-tab" data-tab-id="data">' + t('Go to cost & stock entry', 'ไปกรอกต้นทุน/สต็อก') + ' →</button>' : '')) : '';
 
     return head + tabBar + C.panel(tabs.find(([id]) => id === ui.stockTab)[1], body) + gaps;
   }
@@ -824,7 +837,7 @@
     const list = visibleQuotes().sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
     const q = ui.quoteSearch.trim().toLowerCase();
     const shown = q ? list.filter((x) => String(x.id).toLowerCase().includes(q) || String(x.customer || '').toLowerCase().includes(q)) : list;
-    const toolbar = '<div class="tb-toolbar">' + (canEditQuotes() ? '<button type="button" class="button" data-tb="q-new">+ ' + t('New quotation', 'สร้างใบเสนอราคา') + '</button>' : '') + (list.length ? quoteExportMenu(null) : '') + '</div>' +
+    const toolbar = '<div class="tb-toolbar">' + (canEditQuotes() ? '<button type="button" class="button" data-tb="q-new">+ ' + t('New quotation', 'สร้างใบเสนอราคา') + '</button>' : '') + (list.length ? quoteExportMenu(null) : '') + (isSales() ? '' : '<button type="button" class="button secondary" data-tb="open-rules">' + t('Pricing rules', 'กฎราคา (markup / margin)') + '</button>') + '</div>' +
       (list.length ? '<label class="tb-search">' + t('Search customer or QT number', 'ค้นหาชื่อลูกค้าหรือเลข QT') + '<input id="tb-quote-search" type="search" value="' + esc(ui.quoteSearch) + '" autocomplete="off"></label>' : '');
     if (!list.length) return head + toolbar + needsData(isSales() ? t('You have no quotations yet.', 'ยังไม่มีใบเสนอราคาของคุณ') : t('No quotations yet.', 'ยังไม่มีใบเสนอราคา'));
     const seeCost = canSeeCost();
@@ -964,14 +977,14 @@
 
   /* ---------- page: rules ---------- */
 
-  function rulesView() {
+  function rulesView(embedded) {
     const r = rules(), editable = isManagement(), D = SQ().DEFAULT_RULES;
     const groups = [...new Set(soldSkus().map((x) => SQ().groupOf(x.sku)))].filter((g) => !SQ().SERVICE_GROUPS.includes(g)).sort();
     const dis = editable ? '' : ' disabled';
     const numField = (name, label, value, def, opts = {}) => '<label>' + esc(label) + '<input name="' + name + '" type="number" inputmode="decimal" min="' + (opts.min ?? 0) + '"' + (opts.max !== undefined ? ' max="' + opts.max + '"' : '') + ' step="' + (opts.step || 'any') + '" value="' + esc(value) + '"' + dis + '><small class="muted">' + esc(t('Default ', 'ค่าเริ่มต้น ') + def) + '</small></label>';
     const pct = (v) => Math.round(v * 10000) / 100;
     const saved = S().get('settings', 'rules');
-    const head = C.heading(t('Settings', 'ตั้งค่า'), t('Pricing and stock rules', 'กฎการคำนวณราคาและสต็อก'),
+    const head = embedded ? '<p class="note">' + (editable ? t('Every value here feeds the stock and quotation pages. Saved quotations keep the rules they were made with.', 'ทุกค่าที่นี่ใช้ในหน้าสต็อกและใบเสนอราคา ใบเสนอราคาที่บันทึกแล้วเก็บกฎ ณ วันที่ออกใบไว้') : t('Read only: only management can change these rules.', 'อ่านอย่างเดียว เฉพาะผู้บริหารแก้กฎได้')) + '</p>' : C.heading(t('Settings', 'ตั้งค่า'), t('Pricing and stock rules', 'กฎการคำนวณราคาและสต็อก'),
       editable ? t('Every value here feeds the stock and quotation pages. Saved quotations keep the rules they were made with.', 'ทุกค่าที่นี่ใช้ในหน้าสต็อกและใบเสนอราคา ใบเสนอราคาที่บันทึกแล้วเก็บกฎ ณ วันที่ออกใบไว้')
         : t('Read only: only management can change these rules.', 'อ่านอย่างเดียว เฉพาะผู้บริหารแก้กฎได้'));
     const rate = SQ().labourRate({ techRate: r.tech_rate, overheadRate: r.overhead_rate, utilisation: r.utilisation });
@@ -1200,7 +1213,8 @@
         else C.download('quotations-' + day + '.csv', quoteSummaryCsv(), 'text/csv;charset=utf-8');
         return;
       }
-      if (action === 'stock-tab') { ui.stockTab = b.dataset.tabId; C.render(); return; }
+      if (action === 'stock-tab') { ui.stockTab = b.dataset.tabId; if (C.state.tab !== 'stock') goTo('stock'); else C.render(); return; }
+      if (action === 'open-rules') { ui.stockTab = 'rules'; goTo('stock'); return; }
       if (action === 'goto') { goTo(b.dataset.target); return; }
       if (action === 'po-from-stock') {
         if (!(isManagement() || isSupervisor())) return;
@@ -1222,13 +1236,11 @@
 
   /* ---------- public ---------- */
 
-  const VIEWS = { today: todayView, orders: ordersView, quotes: quotesView, stock: stockView, costs: costsView, rules: rulesView };
+  const VIEWS = { today: todayView, orders: ordersView, quotes: quotesView, stock: stockView };
   enable('today', ['management', 'supervisor', 'sales']);
   enable('orders', ['management', 'supervisor', 'sales']);
   enable('quotes', ['management', 'supervisor', 'sales']);
   enable('stock', ['management', 'supervisor']);
-  enable('costs', ['management', 'supervisor']);
-  enable('rules', ['management', 'supervisor']);
 
   const TrackB = {
     ids: () => Object.keys(VIEWS),
