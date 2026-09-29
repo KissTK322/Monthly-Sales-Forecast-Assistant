@@ -17,7 +17,11 @@
   const DEFAULT_RULES = Object.freeze({
     markup_default: 1.25,
     markup_by_group: {},          // { '02': 1.3, ... } overrides markup_default
-    min_margin: 0.15,
+    min_margin: 0.15,             // share of the SELLING price
+    /* 'margin': floor = cost / (1 - min_margin), so passing the floor means
+       margin >= min_margin. 'cost_plus' is the formula used before 1.6.11
+       (cost x (1 + min_margin)); quotations saved then keep it. */
+    floor_basis: 'margin',
     tech_rate: 150,               // baht per hour
     overhead_rate: 50,            // baht per hour
     utilisation: 0.7,
@@ -167,7 +171,10 @@
   function labourRate({ techRate, overheadRate, utilisation }) { return (techRate + overheadRate) / utilisation; }
   /* What an hour costs the company (not the price). */
   function labourCostPerHour({ techRate, overheadRate }) { return techRate + overheadRate; }
-  function floorPrice(totalCost, minMargin) { return totalCost * (1 + minMargin); }
+  function floorPrice(totalCost, minMargin, basis = 'margin') {
+    if (basis === 'cost_plus') return totalCost * (1 + minMargin);
+    return minMargin >= 1 ? null : totalCost / (1 - minMargin);
+  }
   function ceilingPrice(marketRef) { return marketRef === null || marketRef === undefined ? null : marketRef * 1.1; }
   function marginPct(price, cost) { return price > 0 && cost !== null && cost !== undefined ? (price - cost) / price : null; }
 
@@ -207,7 +214,7 @@
       const ceiling = ceilingPrice(ref);
       const lineCost = cost === null ? null : cost * qty;
       const linePrice = unitPrice === null ? null : unitPrice * qty;
-      const floor = lineCost === null ? null : floorPrice(lineCost, r.min_margin);
+      const floor = lineCost === null ? null : floorPrice(lineCost, r.min_margin, r.floor_basis);
       return {
         ...l, qty, unit_cost: cost, markup, suggested_price: suggested, unit_price: unitPrice,
         market_ref: ref, ceiling, line_cost: lineCost, line_price: linePrice, floor,
@@ -228,7 +235,7 @@
     const partsCost = anyMissingCost ? null : out.reduce((s, l) => s + l.line_cost, 0);
     const totalPrice = partsPrice === null ? null : partsPrice + labourPrice;
     const totalCost = partsCost === null ? null : partsCost + labourCost;
-    const floor = totalCost === null ? null : floorPrice(totalCost, r.min_margin);
+    const floor = totalCost === null ? null : floorPrice(totalCost, r.min_margin, r.floor_basis);
     return {
       lines: out, labourHours: hours, labourRate: rate, labourPrice, labourCost,
       partsPrice, partsCost, totalPrice, totalCost, floor,
@@ -239,7 +246,7 @@
       missingCost: anyMissingCost,
       missingPrice: anyMissingPrice,
       rulesUsed: {
-        min_margin: r.min_margin, tech_rate: r.tech_rate, overhead_rate: r.overhead_rate, utilisation: r.utilisation,
+        min_margin: r.min_margin, floor_basis: r.floor_basis, tech_rate: r.tech_rate, overhead_rate: r.overhead_rate, utilisation: r.utilisation,
         markup_default: r.markup_default, markup_by_group: r.markup_by_group,
       },
       round2,

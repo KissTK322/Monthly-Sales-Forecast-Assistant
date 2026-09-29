@@ -49,7 +49,7 @@ test('5) quote: parts 10 x cost 100 at markup 1.25, 2 labour hours', () => {
   near(q.labourRate, 285.71, 'labour rate');
   near(q.labourPrice, 571.43, 'labour price');
   near(q.totalCost, 1400, 'total cost');           // 1,000 + 2 x (150 + 50)
-  near(q.floor, 1610, 'floor');                    // 1,400 x 1.15
+  near(q.floor, 1647.06, 'floor');                 // 1,400 / (1 - 0.15)
   near(q.totalPrice, 1821.43, 'total price');
   assert.strictEqual(q.passesFloor, true);
   near(q.margin, (1821.43 - 1400) / 1821.43, 'margin');
@@ -118,4 +118,22 @@ test('orders: urgency colours, balance due, steps', () => {
   assert.strictEqual(SQ.prevStep(SQ.PO_STEPS, 'ordered'), null);
   assert.strictEqual(SQ.poLate({ status: 'in_transit', ordered_at: '2026-09-20' }, today, 2), true);
   assert.strictEqual(SQ.poLate({ status: 'received', ordered_at: '2026-09-20' }, today, 2), false);
+});
+
+test('floor and margin share one base: 14.9% margin fails, 15.0% passes', () => {
+  const rules = { markup_default: 1, min_margin: 0.15, tech_rate: 0, overhead_rate: 0, utilisation: 1 };
+  // cost 850: price for margin m is 850 / (1 - m)
+  const at = (m) => SQ.priceQuote({ lines: [{ kind: 'item', sku: '02-101', qty: 1, unit_cost: 850, unit_price: 850 / (1 - m) }], rules });
+  assert.strictEqual(at(0.149).passesFloor, false);
+  assert.strictEqual(at(0.150).passesFloor, true);
+  near(at(0.150).floor, 1000);                       // 850 / 0.85
+  near(at(0.150).margin, 0.15);
+});
+
+test('quotations saved with the old formula keep it: floor = cost x (1 + min margin)', () => {
+  const rules = { markup_default: 1.25, min_margin: 0.15, tech_rate: 150, overhead_rate: 50, utilisation: 0.7, floor_basis: 'cost_plus' };
+  const q = SQ.priceQuote({ lines: [{ kind: 'item', sku: '02-101', qty: 10, unit_cost: 100 }], labourHours: 2, rules });
+  near(q.floor, 1610);
+  assert.strictEqual(q.rulesUsed.floor_basis, 'cost_plus');
+  assert.strictEqual(SQ.floorPrice(100, 1), null); // margin of 100% has no finite floor
 });

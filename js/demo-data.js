@@ -194,16 +194,21 @@
       { lines: [[priced[0], 120, null], [priced[3], 60, null]].concat(services[0] ? [[services[0], 200, null, true]] : []), hours: 3, note: 'pass', status: 'accepted' },
       { lines: [[priced[1], 150, (sku) => costOf(sku) * 1.05]], hours: 0, note: 'below-floor', status: 'sent' },
       { lines: [[priced[2], 80, (sku) => ref(sku) * 1.3], [priced[4], 40, null]], hours: 1, note: 'over-ceiling', status: 'sent' },
+      /* Saved before 1.6.11 with the old floor (cost x 1.15): a 13.5% margin
+         "passed" then; the app must show it with the old formula, labelled. */
+      { lines: [[priced[5], 100, (sku) => costOf(sku) / (1 - 0.135)]], hours: 0, note: 'old-formula', status: 'sent', legacy: true },
     ];
     quotePlan.forEach((qp, i) => {
       const id = 'QT-D' + String(i + 1).padStart(3, '0'), owner = people[i % people.length], created = shift(today, -(2 + i * 3));
       const lines = qp.lines.map(([sku, qty, priceFn, service]) => ({ kind: service ? 'service' : 'item', sku, qty, unit_cost: costOf(sku), market_ref: ref(sku), unit_price: priceFn ? round(priceFn(sku)) : service ? round(ref(sku)) : null }));
-      const p = SQ.priceQuote({ lines, labourHours: qp.hours, rules });
+      const p = SQ.priceQuote({ lines, labourHours: qp.hours, rules: qp.legacy ? SQ.withRules({ floor_basis: 'cost_plus' }) : rules });
+      const rulesUsed = { ...p.rulesUsed };
+      if (qp.legacy) delete rulesUsed.floor_basis; // old snapshots had no formula marker
       const order = qp.status === 'accepted' ? col.orders[2] : null;
       col.quotes.push({
         id, customer: order ? order.customer : customer(20 + i), owner: order ? order.owner : owner.id, status: qp.status, labour_hours: qp.hours, sample: qp.note,
         order_id: order ? order.id : undefined,
-        rules_used: { ...p.rulesUsed }, totals: { partsPrice: p.partsPrice, labourPrice: p.labourPrice, labourRate: p.labourRate, totalPrice: p.totalPrice, totalCost: p.totalCost, floor: p.floor, margin: p.margin, passesFloor: p.passesFloor, linesBelowFloor: p.linesBelowFloor, linesOverCeiling: p.linesOverCeiling },
+        rules_used: rulesUsed, totals: { partsPrice: p.partsPrice, labourPrice: p.labourPrice, labourRate: p.labourRate, totalPrice: p.totalPrice, totalCost: p.totalCost, floor: p.floor, margin: p.margin, passesFloor: p.passesFloor, linesBelowFloor: p.linesBelowFloor, linesOverCeiling: p.linesOverCeiling },
         created_at: at(created, 6), updated_at: at(created, 6),
       });
       p.lines.forEach((l, k) => col.quote_lines.push({

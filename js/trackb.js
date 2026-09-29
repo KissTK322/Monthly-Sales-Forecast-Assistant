@@ -725,8 +725,20 @@
     return {
       id: q.id, customer: q.customer || '', owner: q.owner || '', labour_hours: q.labour_hours || 0, status: q.status,
       lines: quoteLines(q.id).map((l) => ({ kind: l.kind, sku: l.sku, qty: l.qty, unit_price: l.unit_price_override ?? null, unit_cost: l.unit_cost, market_ref: l.market_ref, name: l.name, unit: l.unit })),
-      rules: q.rules_used || null,
+      /* Saved before 1.6.11 = no floor_basis in the snapshot = the old
+         cost-plus floor. Never re-priced with the new formula silently. */
+      rules: q.rules_used ? { floor_basis: 'cost_plus', ...q.rules_used } : null,
     };
+  }
+  const isLegacyFormula = (r) => !!r && r.floor_basis === 'cost_plus';
+  function legacyBadge() {
+    return '<span class="pill warn tb-legacy" title="' + esc(t('Floor = cost × (1 + minimum margin), the formula used before 1.6.11', 'Floor = ต้นทุน × (1 + กำไรขั้นต่ำ) ซึ่งเป็นสูตรก่อนเวอร์ชัน 1.6.11')) + '">' + t('Worked out with the old formula', 'คำนวณด้วยสูตรเดิม') + '</span>';
+  }
+  function floorLabel(r) {
+    const mm = C.pct(r.min_margin);
+    return r.floor_basis === 'cost_plus'
+      ? t('Floor (cost × (1 + ', 'Floor (ต้นทุน × (1 + ') + mm + ')) · ' + t('old formula', 'สูตรเดิม')
+      : t('Floor (cost ÷ (1 − ', 'Floor (ต้นทุน ÷ (1 − ') + mm + t(')): minimum profit ', ')) · กำไรขั้นต่ำ ') + mm + t(' of the selling price', ' ของราคาขาย');
   }
   function draftRules(d) { return d.rules ? SQ().withRules(d.rules) : rules(); }
   function priceDraft(d) {
@@ -768,7 +780,7 @@
     ];
     if (seeCost) rowsHtml.push(
       [t('Total cost', 'ต้นทุนรวม'), p.totalCost === null ? t('Unknown: a line has no cost', 'ยังไม่ทราบ มีบรรทัดที่ไม่มีต้นทุน') : C.money(p.totalCost)],
-      [t('Floor (cost × (1 + minimum margin))', 'Floor (ต้นทุน × (1 + margin ขั้นต่ำ))'), p.floor === null ? '—' : C.money(p.floor)],
+      [floorLabel(p.rulesUsed), p.floor === null ? '—' : C.money(p.floor)],
       [t('Margin', 'Margin'), p.margin === null ? '—' : C.pct(p.margin)]);
     const verdict = p.passesFloor === null
       ? '<p class="tb-verdict warn">' + esc(p.missingCost ? t('No cost yet: margin and floor cannot be checked', 'ยังไม่มีต้นทุน คำนวณ margin และ floor ไม่ได้') : t('Add a price to every line', 'ใส่ราคาให้ครบทุกบรรทัด')) + '</p>'
@@ -800,7 +812,7 @@
       '<label>' + t('Salesperson', 'พนักงานขาย') + '<select data-tb-q="owner"' + (readOnly || isSales() ? ' disabled' : '') + '>' + ownerOptions(d.owner) + '</select></label>' +
       '<label>' + t('Labour hours', 'ชั่วโมงแรงงาน') + '<input data-tb-q="labour_hours" type="number" min="0" step="0.25" inputmode="decimal" value="' + esc(d.labour_hours) + '"' + (readOnly ? ' disabled' : '') + '></label></div>';
     const ruleNote = '<p class="note">' + (d.rules ? t('Figures use the rules saved on this quote.', 'ตัวเลขใช้กฎที่บันทึกไว้กับใบนี้') : t('Figures use the current rules; they are stored on the quote when you save it.', 'ตัวเลขใช้กฎปัจจุบัน และจะถูกเก็บไว้กับใบเมื่อบันทึก')) + ' ' +
-      t('Minimum margin ', 'margin ขั้นต่ำ ') + C.pct(draftRules(d).min_margin) + ' · ' + t('ceiling = market price × 1.1', 'เพดาน = ราคาตลาด × 1.1') + '</p>';
+      (isLegacyFormula(d.rules) ? legacyBadge() + ' ' : '') + t('Minimum profit ', 'กำไรขั้นต่ำ ') + C.pct(draftRules(d).min_margin) + t(' of the selling price', ' ของราคาขาย') + ' · ' + t('ceiling = market price × 1.1', 'เพดาน = ราคาตลาด × 1.1') + '</p>';
     return header + addRow +
       '<div class="table-wrap tb-grid-wrap"><table class="tb-grid tb-qtable"><thead><tr>' + headers.map((h) => '<th>' + esc(h) + '</th>').join('') + '</tr></thead><tbody>' +
       (lineRows.length ? lineRows.join('') : '<tr><td colspan="' + headers.length + '" class="empty">' + t('No lines yet. Add a SKU above.', 'ยังไม่มีบรรทัด เพิ่ม SKU ด้านบน') + '</td></tr>') + '</tbody></table></div>' +
@@ -843,7 +855,7 @@
       (list.length ? '<label class="tb-search">' + t('Search customer or QT number', 'ค้นหาชื่อลูกค้าหรือเลข QT') + '<input id="tb-quote-search" type="search" value="' + esc(ui.quoteSearch) + '" autocomplete="off"></label>' : '');
     if (!list.length) return head + toolbar + needsData(isSales() ? t('You have no quotations yet.', 'ยังไม่มีใบเสนอราคาของคุณ') : t('No quotations yet.', 'ยังไม่มีใบเสนอราคา'));
     const seeCost = canSeeCost();
-    const statusLabel = (x) => x.status === 'accepted' ? '<span class="pill good">' + t('Accepted', 'ลูกค้าตกลง') + (x.order_id ? ' · ' + esc(x.order_id) : '') + '</span>' : '<span class="pill">' + t('Sent', 'เสนอแล้ว') + '</span>';
+    const statusLabel = (x) => (x.rules_used && !x.rules_used.floor_basis ? legacyBadge() + ' ' : '') + (x.status === 'accepted' ? '<span class="pill good">' + t('Accepted', 'ลูกค้าตกลง') + (x.order_id ? ' · ' + esc(x.order_id) : '') + '</span>' : '<span class="pill">' + t('Sent', 'เสนอแล้ว') + '</span>');
     const rows = shown.map((x) => {
       const s = x.totals || {};
       const floorCell = s.passesFloor === null || s.passesFloor === undefined ? '<span class="pill warn">' + t('No cost', 'ไม่มีต้นทุน') + '</span>' : s.passesFloor ? '<span class="pill good">✓ ' + t('Passes', 'ผ่าน') + '</span>' : '<span class="pill bad">✗ ' + t('Below floor', 'ต่ำกว่า floor') + '</span>';

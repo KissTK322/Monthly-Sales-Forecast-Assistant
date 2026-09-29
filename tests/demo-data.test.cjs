@@ -55,6 +55,8 @@ function checkCoverage(result, label) {
   assert.ok(c.quotes.some((q) => q.totals.passesFloor === true && !q.totals.linesOverCeiling), label + ': passing quote');
   assert.ok(c.quotes.some((q) => q.totals.passesFloor === false), label + ': below-floor quote');
   assert.ok(c.quotes.some((q) => q.totals.linesOverCeiling > 0), label + ': over-ceiling quote');
+  const old = c.quotes.find((q) => q.sample === 'old-formula');
+  assert.ok(old && !old.rules_used.floor_basis && old.totals.passesFloor === true && old.totals.margin < 0.15, label + ': old-formula quote (13.5% margin passed then)');
   // history and forecast log
   for (const o of c.orders) assert.ok(c.status_events.some((e) => e.entity_id === o.id), label + ': timeline for ' + o.id);
   const P = require('../js/predictions.js');
