@@ -1,0 +1,121 @@
+/* tests/stockquote.test.cjs — the six hand-worked cases from the Track B
+ * brief, plus the edges around them. All figures synthetic.
+ */
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert');
+const SQ = require('../js/stockquote.js');
+
+const near = (a, b, msg) => assert.ok(Math.abs(a - b) < 0.005, (msg || '') + ' ' + a + ' != ' + b);
+
+test('1) usage 10/day, lead 2, safety 20, stock 35, pack 20, incoming 0', () => {
+  const rop = SQ.reorderPoint(10, 2, 20);
+  assert.strictEqual(rop, 40);
+  assert.strictEqual(SQ.stockState(35, rop), 'low');
+  assert.strictEqual(SQ.daysOfCover(35, 10), 3.5);
+  // (7 + 2) x 10 - 35 = 55, rounded up to packs of 20 = 60
+  assert.strictEqual(SQ.orderQty({ usage: 10, reviewDays: 7, leadDays: 2, stock: 35, incoming: 0, packSize: 20 }), 60);
+});
+
+test('2) usage 0, stock 100: cover Infinity, push, no crash', () => {
+  const cover = SQ.daysOfCover(100, 0);
+  assert.strictEqual(cover, Infinity);
+  assert.strictEqual(SQ.isPush(100, cover), true);
+  assert.strictEqual(SQ.orderQty({ usage: 0, leadDays: 2, stock: 100 }), 0);
+  assert.strictEqual(SQ.stockState(100, SQ.reorderPoint(0, 2, 0)), 'healthy');
+});
+
+test('3) stock 0 is out', () => {
+  assert.strictEqual(SQ.stockState(0, 40), 'out');
+  assert.strictEqual(SQ.stockState(-3, 40), 'out');
+  assert.strictEqual(SQ.daysOfCover(0, 10), 0);
+});
+
+test('4) case 1 with 30 incoming: 90 - 35 - 30 = 25, rounded up to 40', () => {
+  assert.strictEqual(SQ.orderQty({ usage: 10, reviewDays: 7, leadDays: 2, stock: 35, incoming: 30, packSize: 20 }), 40);
+  // incoming counts every purchase order not yet received
+  const pos = [
+    { sku: 'X', qty: 10, status: 'ordered' }, { sku: 'X', qty: 20, status: 'arrived' },
+    { sku: 'X', qty: 99, status: 'received' }, { sku: 'Y', qty: 5, status: 'ordered' },
+  ];
+  assert.strictEqual(SQ.incomingFor('X', pos), 30);
+});
+
+test('5) quote: parts 10 x cost 100 at markup 1.25, 2 labour hours', () => {
+  const rules = { markup_default: 1.25, min_margin: 0.15, tech_rate: 150, overhead_rate: 50, utilisation: 0.7 };
+  const q = SQ.priceQuote({ lines: [{ kind: 'item', sku: '02-101', qty: 10, unit_cost: 100 }], labourHours: 2, rules });
+  near(q.partsPrice, 1250, 'parts price');
+  near(q.labourRate, 285.71, 'labour rate');
+  near(q.labourPrice, 571.43, 'labour price');
+  near(q.totalCost, 1400, 'total cost');           // 1,000 + 2 x (150 + 50)
+  near(q.floor, 1610, 'floor');                    // 1,400 x 1.15
+  near(q.totalPrice, 1821.43, 'total price');
+  assert.strictEqual(q.passesFloor, true);
+  near(q.margin, (1821.43 - 1400) / 1821.43, 'margin');
+});
+
+test('6) market_ref 130 -> ceiling 143; 150 a unit is over the ceiling', () => {
+  near(SQ.ceilingPrice(130), 143);
+  const q = SQ.priceQuote({ lines: [{ kind: 'item', sku: '02-101', qty: 1, unit_cost: 100, unit_price: 150, market_ref: 130 }], rules: {} });
+  assert.strictEqual(q.lines[0].overCeiling, true);
+  assert.strictEqual(q.linesOverCeiling, 1);
+  const ok = SQ.priceQuote({ lines: [{ kind: 'item', sku: '02-101', qty: 1, unit_cost: 100, unit_price: 140, market_ref: 130 }], rules: {} });
+  assert.strictEqual(ok.lines[0].overCeiling, false);
+});
+
+test('a missing cost is never guessed: floor and margin stay unknown', () => {
+  const q = SQ.priceQuote({ lines: [{ kind: 'item', sku: '02-101', qty: 2, unit_price: 50 }], rules: {} });
+  assert.strictEqual(q.missingCost, true);
+  assert.strictEqual(q.totalCost, null);
+  assert.strictEqual(q.floor, null);
+  assert.strictEqual(q.margin, null);
+  assert.strictEqual(q.passesFloor, null);
+});
+
+test('usage and market reference use the last 90 days of the data, median of real prices', () => {
+  const sales = [
+    { sku: 'A', date: '2026-06-03', quantity: 90, amount: 900 },   // day 1 of the 90: 3 Jun (10/unit)
+    { sku: 'A', date: '2026-06-02', quantity: 500, amount: 0 },    // 2 Jun: outside the window
+    { sku: 'A', date: '2026-08-31', quantity: 90, amount: 1350 },  // 15/unit
+    { sku: 'A', date: '2026-08-15', quantity: 10, amount: 0 },     // free line: counts for usage, not for price
+    { sku: 'B', date: '2026-08-31', quantity: 9, amount: 90 },
+  ];
+  near(SQ.avgDailyUsage(sales, 'A', '2026-08-31'), 190 / 90);
+  assert.strictEqual(SQ.marketRef(sales, 'A', '2026-08-31'), 12.5); // median of 10 and 15
+  assert.strictEqual(SQ.marketRef(sales, 'C', '2026-08-31'), null);
+});
+
+test('stockRow: services and made-to-order groups; missing data listed, not guessed', () => {
+  assert.strictEqual(SQ.isService('77-001'), true);
+  assert.strictEqual(SQ.isService('88-101'), true);
+  assert.strictEqual(SQ.isService('02-101'), false);
+  const sales = [{ sku: '04-100', date: '2026-08-31', quantity: 900, amount: 9000 }]; // 10/day
+  const special = SQ.stockRow({ sku: '04-100', extra: { stock_qty: 0, unit_cost: 5 }, sales, purchaseOrders: [], rules: { special_order_groups: ['04'] }, endDate: '2026-08-31' });
+  assert.strictEqual(special.state, 'out');
+  assert.strictEqual(special.lead, 35);
+  assert.strictEqual(special.orderToday, false);
+  const normal = SQ.stockRow({ sku: '04-100', extra: { stock_qty: 0, unit_cost: 5 }, sales, purchaseOrders: [], rules: {}, endDate: '2026-08-31' });
+  assert.strictEqual(normal.orderToday, true);
+  assert.strictEqual(normal.lead, 2);
+  const blank = SQ.stockRow({ sku: '02-101', extra: undefined, sales, purchaseOrders: [], rules: {}, endDate: '2026-08-31' });
+  assert.deepStrictEqual(blank.missing, ['cost', 'stock']);
+  assert.strictEqual(blank.state, null);
+  assert.strictEqual(blank.orderQty, null);
+  assert.strictEqual(blank.sunkValue, null);
+});
+
+test('orders: urgency colours, balance due, steps', () => {
+  const today = '2026-09-30';
+  assert.strictEqual(SQ.orderUrgency({ status: 'ready', delivery_date: '2026-09-29' }, today), 'red');
+  assert.strictEqual(SQ.orderUrgency({ status: 'delivered', delivery_date: '2026-09-29', payment: 'paid' }, today), 'normal');
+  assert.strictEqual(SQ.orderUrgency({ status: 'received', delivery_date: today }, today), 'orange');
+  assert.strictEqual(SQ.orderUrgency({ status: 'delivered', payment: 'deposit', payment_due: '2026-09-01' }, today), 'red');
+  assert.strictEqual(SQ.balanceDue({ total: 1000, payment: 'deposit', deposit_amount: 300 }), 700);
+  assert.strictEqual(SQ.balanceDue({ total: 1000, payment: 'paid' }), 0);
+  assert.strictEqual(SQ.nextStep(SQ.ORDER_STEPS, 'shipping'), 'delivered');
+  assert.strictEqual(SQ.nextStep(SQ.ORDER_STEPS, 'delivered'), null);
+  assert.strictEqual(SQ.prevStep(SQ.PO_STEPS, 'ordered'), null);
+  assert.strictEqual(SQ.poLate({ status: 'in_transit', ordered_at: '2026-09-20' }, today, 2), true);
+  assert.strictEqual(SQ.poLate({ status: 'received', ordered_at: '2026-09-20' }, today, 2), false);
+});

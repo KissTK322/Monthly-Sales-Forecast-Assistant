@@ -1,0 +1,287 @@
+/* js/stockquote.js — Track B maths: stock cover, reorder, push, and quotation
+ * pricing. Pure functions only: no DOM, no storage, no clock. Every formula
+ * is written the way it is explained to the client, so it can be followed by
+ * hand (tests/stockquote.test.cjs has the worked cases).
+ *
+ * A value that is not known is null, never a guess. Callers show what is
+ * missing ("no cost yet, margin cannot be calculated") instead of a number.
+ */
+(function (root) {
+  'use strict';
+
+  /* ---------- rules (defaults editable on the Rules page) ---------- */
+
+  /* Defaults: review 7 / safety 7 days / push 90 days come from the reviewed
+     prototype; markup, labour, overhead, utilisation and minimum margin are
+     the worked example agreed with the team. All pending client confirmation. */
+  const DEFAULT_RULES = Object.freeze({
+    markup_default: 1.25,
+    markup_by_group: {},          // { '02': 1.3, ... } overrides markup_default
+    min_margin: 0.15,
+    tech_rate: 150,               // baht per hour
+    overhead_rate: 50,            // baht per hour
+    utilisation: 0.7,
+    safety_days: 7,               // safety stock = safety_days x usage, unless set per SKU
+    review_days: 7,
+    push_days: 90,
+    lead_days_normal: 2,
+    lead_days_special: 35,
+    special_order_groups: [],     // groups made or bought to order: never in the order list
+    sales_see_cost: false,
+  });
+  const SERVICE_GROUPS = ['77', '88', '99'];
+
+  function withRules(rules) {
+    const r = { ...DEFAULT_RULES, ...(rules || {}) };
+    r.markup_by_group = { ...(rules && rules.markup_by_group) };
+    r.special_order_groups = [...((rules && rules.special_order_groups) || [])];
+    return r;
+  }
+  const groupOf = (sku) => String(sku || '').split('-')[0];
+  const isService = (sku) => SERVICE_GROUPS.includes(groupOf(sku));
+  const isSpecialOrder = (sku, rules) => withRules(rules).special_order_groups.includes(groupOf(sku));
+  const finiteOrNull = (v) => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
+
+  /* ---------- dates ---------- */
+
+  function shiftDate(iso, days) {
+    const d = new Date(iso + 'T00:00:00Z');
+    d.setUTCDate(d.getUTCDate() + days);
+    return d.toISOString().slice(0, 10);
+  }
+  function daysBetween(from, to) {
+    return Math.round((Date.parse(to + 'T00:00:00Z') - Date.parse(from + 'T00:00:00Z')) / 86400000);
+  }
+
+  /* ---------- stock ---------- */
+
+  /* Quantity sold in the 90 days ending on endDate (inclusive) / 90.
+     endDate is the last date in the imported data, not today, so a month
+     that simply has not been imported yet does not pull usage down. */
+  function avgDailyUsage(sales, sku, endDate, days = 90) {
+    if (!endDate) return 0;
+    const from = shiftDate(endDate, -(days - 1));
+    let qty = 0;
+    for (const s of sales || []) if (s.sku === sku && s.date >= from && s.date <= endDate) qty += Number(s.quantity) || 0;
+    return qty / days;
+  }
+
+  /* Days the stock lasts at the current usage. No usage: Infinity (it never
+     runs out at this rate). No stock: 0. */
+  function daysOfCover(stock, usage) {
+    if (stock === null || stock === undefined) return null;
+    if (stock <= 0) return 0;
+    if (!(usage > 0)) return Infinity;
+    return stock / usage;
+  }
+
+  function reorderPoint(usage, leadDays, safetyStock) {
+    return usage * leadDays + safetyStock;
+  }
+
+  /* out: stock <= 0; low: at or below the reorder point; else healthy. */
+  function stockState(stock, reorderPointValue) {
+    if (stock === null || stock === undefined) return null;
+    if (stock <= 0) return 'out';
+    if (stock <= reorderPointValue) return 'low';
+    return 'healthy';
+  }
+
+  function roundUpToPack(qty, packSize) {
+    const pack = packSize > 0 ? packSize : 1;
+    return qty <= 0 ? 0 : Math.ceil(qty / pack - 1e-9) * pack;
+  }
+
+  /* Enough to cover the review period plus the lead time, less what is on
+     hand and already on its way, rounded up to whole packs. */
+  function orderQty({ usage, reviewDays = DEFAULT_RULES.review_days, leadDays, stock, incoming = 0, packSize = 1 }) {
+    const need = Math.max(0, (reviewDays + leadDays) * usage - stock - incoming);
+    return roundUpToPack(need, packSize);
+  }
+
+  function isPush(stock, cover, pushDays = DEFAULT_RULES.push_days) {
+    return stock > 0 && cover > pushDays;
+  }
+
+  /* Purchase-order steps; only 'received' has reached the stock count. */
+  const PO_STEPS = ['ordered', 'in_transit', 'arrived', 'received'];
+  function incomingFor(sku, purchaseOrders) {
+    let qty = 0;
+    for (const po of purchaseOrders || []) if (po.sku === sku && po.status !== 'received') qty += Number(po.qty) || 0;
+    return qty;
+  }
+  /* Late: not received, and more than lead_days since it was ordered. */
+  function poLate(po, today, leadDays) {
+    if (!po || po.status === 'received' || !po.ordered_at || !(leadDays >= 0)) return false;
+    return daysBetween(po.ordered_at.slice(0, 10), today) > leadDays;
+  }
+
+  /* One row per stocked SKU (service groups 77/88/99 are left out).
+     extra: products_extra record or undefined. Missing cost or stock is
+     listed in `missing`; a row with missing stock has no state. */
+  function stockRow({ sku, extra, sales, purchaseOrders, rules, endDate }) {
+    const r = withRules(rules);
+    const e = extra || {};
+    const usage = avgDailyUsage(sales, sku, endDate);
+    const stock = finiteOrNull(e.stock_qty);
+    const cost = finiteOrNull(e.unit_cost);
+    const special = r.special_order_groups.includes(groupOf(sku));
+    const lead = finiteOrNull(e.lead_days) ?? (special ? r.lead_days_special : r.lead_days_normal);
+    const safety = finiteOrNull(e.safety_stock) ?? r.safety_days * usage;
+    const pack = finiteOrNull(e.pack_size) || 1;
+    const incoming = incomingFor(sku, purchaseOrders);
+    const missing = [];
+    if (cost === null) missing.push('cost');
+    if (stock === null) missing.push('stock');
+    const rop = reorderPoint(usage, lead, safety);
+    const cover = daysOfCover(stock, usage);
+    const state = stockState(stock, rop);
+    const push = stock === null ? false : isPush(stock, cover, r.push_days);
+    const qty = stock === null ? null : orderQty({ usage, reviewDays: r.review_days, leadDays: lead, stock, incoming, packSize: pack });
+    return {
+      sku, group: groupOf(sku), usage, stock, cost, lead, safety, pack, incoming, special,
+      reorderPoint: rop, cover, state, push, orderQty: qty,
+      /* Needs ordering today: out or low, not made to order, and still a
+         positive quantity after what is already on its way. */
+      orderToday: (state === 'out' || state === 'low') && !special && qty > 0,
+      sunkValue: stock !== null && cost !== null ? stock * cost : null,
+      missing,
+    };
+  }
+
+  /* Risk order for the stock-health list: out, then least cover first. */
+  function byRisk(a, b) {
+    const rank = (x) => (x.state === 'out' ? 0 : x.state === 'low' ? 1 : 2);
+    return rank(a) - rank(b) || (a.cover ?? Infinity) - (b.cover ?? Infinity) || a.sku.localeCompare(b.sku);
+  }
+
+  /* ---------- quotation pricing ---------- */
+
+  function markupFor(sku, rules) {
+    const r = withRules(rules);
+    const g = groupOf(sku);
+    return finiteOrNull(r.markup_by_group[g]) ?? r.markup_default;
+  }
+  function partPrice(unitCost, markup) { return unitCost * markup; }
+  /* Price per labour hour: pay plus overhead, spread over the share of hours that are billable. */
+  function labourRate({ techRate, overheadRate, utilisation }) { return (techRate + overheadRate) / utilisation; }
+  /* What an hour costs the company (not the price). */
+  function labourCostPerHour({ techRate, overheadRate }) { return techRate + overheadRate; }
+  function floorPrice(totalCost, minMargin) { return totalCost * (1 + minMargin); }
+  function ceilingPrice(marketRef) { return marketRef === null || marketRef === undefined ? null : marketRef * 1.1; }
+  function marginPct(price, cost) { return price > 0 && cost !== null && cost !== undefined ? (price - cost) / price : null; }
+
+  function median(values) {
+    const v = values.filter(Number.isFinite).sort((a, b) => a - b);
+    if (!v.length) return null;
+    const m = Math.floor(v.length / 2);
+    return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2;
+  }
+  /* Median unit price actually sold (amount / quantity) in the last 90 days
+     of data. null = no sale with a price: "no reference price". */
+  function marketRef(sales, sku, endDate, days = 90) {
+    if (!endDate) return null;
+    const from = shiftDate(endDate, -(days - 1));
+    return median((sales || [])
+      .filter((s) => s.sku === sku && s.date >= from && s.date <= endDate && s.quantity > 0 && s.amount > 0)
+      .map((s) => s.amount / s.quantity));
+  }
+
+  const round2 = (n) => (n === null ? null : Math.round(n * 100) / 100);
+
+  /* lines: [{ kind: 'item' | 'service', sku, qty, unit_cost, unit_price?, market_ref }]
+     plus labour hours. unit_price blank on an item = unit_cost x markup.
+     Returns totals and warnings; nothing is guessed: a line without a cost
+     makes the total cost, floor and margin unknown (null). */
+  function priceQuote({ lines, labourHours = 0, rules }) {
+    const r = withRules(rules);
+    const rate = labourRate({ techRate: r.tech_rate, overheadRate: r.overhead_rate, utilisation: r.utilisation });
+    const hourCost = labourCostPerHour({ techRate: r.tech_rate, overheadRate: r.overhead_rate });
+    const out = (lines || []).map((l) => {
+      const qty = Number(l.qty) || 0;
+      const cost = finiteOrNull(l.unit_cost);
+      const markup = l.kind === 'item' ? markupFor(l.sku, r) : null;
+      const suggested = l.kind === 'item' && cost !== null ? partPrice(cost, markup) : null;
+      const unitPrice = finiteOrNull(l.unit_price) ?? suggested;
+      const ref = finiteOrNull(l.market_ref);
+      const ceiling = ceilingPrice(ref);
+      const lineCost = cost === null ? null : cost * qty;
+      const linePrice = unitPrice === null ? null : unitPrice * qty;
+      const floor = lineCost === null ? null : floorPrice(lineCost, r.min_margin);
+      return {
+        ...l, qty, unit_cost: cost, markup, suggested_price: suggested, unit_price: unitPrice,
+        market_ref: ref, ceiling, line_cost: lineCost, line_price: linePrice, floor,
+        margin: marginPct(linePrice, lineCost),
+        belowFloor: floor !== null && linePrice !== null && linePrice < floor - 1e-9,
+        overCeiling: ceiling !== null && unitPrice !== null && unitPrice > ceiling + 1e-9,
+        missingCost: cost === null,
+        missingPrice: unitPrice === null,
+        noReference: l.kind === 'item' && ref === null,
+      };
+    });
+    const hours = Number(labourHours) || 0;
+    const labourPrice = hours * rate;
+    const labourCost = hours * hourCost;
+    const anyMissingCost = out.some((l) => l.missingCost);
+    const anyMissingPrice = out.some((l) => l.missingPrice);
+    const partsPrice = anyMissingPrice ? null : out.reduce((s, l) => s + l.line_price, 0);
+    const partsCost = anyMissingCost ? null : out.reduce((s, l) => s + l.line_cost, 0);
+    const totalPrice = partsPrice === null ? null : partsPrice + labourPrice;
+    const totalCost = partsCost === null ? null : partsCost + labourCost;
+    const floor = totalCost === null ? null : floorPrice(totalCost, r.min_margin);
+    return {
+      lines: out, labourHours: hours, labourRate: rate, labourPrice, labourCost,
+      partsPrice, partsCost, totalPrice, totalCost, floor,
+      margin: marginPct(totalPrice, totalCost),
+      passesFloor: floor === null || totalPrice === null ? null : totalPrice >= floor - 1e-9,
+      linesBelowFloor: out.filter((l) => l.belowFloor).length,
+      linesOverCeiling: out.filter((l) => l.overCeiling).length,
+      missingCost: anyMissingCost,
+      missingPrice: anyMissingPrice,
+      rulesUsed: {
+        min_margin: r.min_margin, tech_rate: r.tech_rate, overhead_rate: r.overhead_rate, utilisation: r.utilisation,
+        markup_default: r.markup_default, markup_by_group: r.markup_by_group,
+      },
+      round2,
+    };
+  }
+
+  /* ---------- orders ---------- */
+
+  const ORDER_STEPS = ['received', 'production', 'ready', 'shipping', 'delivered'];
+  const PAYMENT_STATES = ['unpaid', 'deposit', 'paid'];
+  /* red: past the delivery date (not delivered) or payment overdue;
+     orange: due today; otherwise normal. */
+  function orderUrgency(order, today) {
+    const open = order.status !== 'delivered';
+    const payDue = order.payment_due && order.payment !== 'paid' ? order.payment_due : null;
+    if ((open && order.delivery_date && order.delivery_date < today) || (payDue && payDue < today)) return 'red';
+    if ((open && order.delivery_date === today) || payDue === today) return 'orange';
+    return 'normal';
+  }
+  function balanceDue(order) {
+    const total = finiteOrNull(order.total);
+    if (total === null) return null;
+    if (order.payment === 'paid') return 0;
+    return Math.max(0, total - (finiteOrNull(order.deposit_amount) || 0));
+  }
+  function nextStep(steps, current) {
+    const i = steps.indexOf(current);
+    return i >= 0 && i < steps.length - 1 ? steps[i + 1] : null;
+  }
+  function prevStep(steps, current) {
+    const i = steps.indexOf(current);
+    return i > 0 ? steps[i - 1] : null;
+  }
+
+  const StockQuote = {
+    DEFAULT_RULES, SERVICE_GROUPS, PO_STEPS, ORDER_STEPS, PAYMENT_STATES,
+    withRules, groupOf, isService, isSpecialOrder, shiftDate, daysBetween,
+    avgDailyUsage, daysOfCover, reorderPoint, stockState, roundUpToPack, orderQty, isPush,
+    incomingFor, poLate, stockRow, byRisk,
+    markupFor, partPrice, labourRate, labourCostPerHour, floorPrice, ceilingPrice, marginPct, median, marketRef, priceQuote, round2,
+    orderUrgency, balanceDue, nextStep, prevStep,
+  };
+  root.StockQuote = StockQuote;
+  if (typeof module !== 'undefined') module.exports = StockQuote;
+})(typeof window === 'undefined' ? globalThis : window);
