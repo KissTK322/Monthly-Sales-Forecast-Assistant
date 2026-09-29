@@ -372,11 +372,81 @@
     });
   }
 
+  /* ---------- forecast range from signed backtest errors ---------- */
+
+  /* Signed error of each backtest month: (forecast - actual) / actual.
+     Months with actual = 0 have no percentage error and are skipped.
+     Positive = the method forecast too much; negative = too little. */
+  function signedErrors(results) {
+    return (results || [])
+      .filter((r) => r.actual > 0 && Number.isFinite(r.predicted))
+      .map((r) => ({ month: r.month, error: (r.predicted - r.actual) / r.actual }));
+  }
+
+  /* If next month's error is anywhere between the best and worst errors seen
+     in testing, the actual lands between low and high:
+       actual = forecast / (1 + error)
+       low  = base / (1 + largest error)    (the method over-forecast most)
+       high = base / (1 + smallest error)   (the method under-forecast most)
+     The base is not changed. An error of -100% (forecast 0, actual > 0)
+     means there is no upper bound: high = null, noUpperBound = true. */
+  function signedErrorRange(base, results) {
+    const errors = signedErrors(results);
+    if (base === null || base === undefined || !Number.isFinite(base) || !errors.length) {
+      return { low: null, high: null, maxError: null, minError: null, n: errors.length, noUpperBound: false };
+    }
+    const maxError = Math.max(...errors.map((e) => e.error));
+    const minError = Math.min(...errors.map((e) => e.error));
+    const low = base / (1 + maxError);
+    const noUpperBound = 1 + minError <= 0;
+    const high = noUpperBound ? null : base / (1 + minError);
+    return { low, high, maxError, minError, n: errors.length, noUpperBound };
+  }
+
+  /* ---------- forecast log: snapshots vs what actually happened ---------- */
+
+  /* snapshots: [{ target_month, group, low, base, high, ... }]
+     actualFor(snapshot) -> number | null  (null = month not closed yet)
+     Returns one row per snapshot, oldest first, with the signed error once
+     the month is closed. Nothing here changes a forecast or a formula. */
+  function compareSnapshots(snapshots, actualFor) {
+    return (snapshots || []).map((s) => {
+      const actual = actualFor(s);
+      const closed = actual !== null && actual !== undefined && Number.isFinite(actual);
+      const error = closed && actual > 0 ? (s.base - actual) / actual : null;
+      const inRange = closed && s.low !== null && s.high !== null ? actual >= s.low && actual <= s.high : null;
+      return { ...s, actual: closed ? actual : null, closed, error, inRange };
+    }).sort((a, b) => (a.target_month + a.group).localeCompare(b.target_month + b.group));
+  }
+
+  /* Groups whose latest n closed months, consecutive calendar months, all
+     missed in the same direction. Returns { group: 'high' | 'low' }. */
+  function missStreaks(rows, n = 3) {
+    const byGroup = new Map();
+    for (const r of rows) {
+      if (!r.closed || r.error === null || r.error === 0) continue;
+      if (!byGroup.has(r.group)) byGroup.set(r.group, []);
+      byGroup.get(r.group).push(r);
+    }
+    const out = {};
+    for (const [group, list] of byGroup) {
+      list.sort((a, b) => a.target_month.localeCompare(b.target_month));
+      const last = list.slice(-n);
+      if (last.length < n) continue;
+      const consecutive = last.every((r, i) => i === 0 || shiftMonth(last[i - 1].target_month, 1) === r.target_month);
+      if (!consecutive) continue;
+      if (last.every((r) => r.error > 0)) out[group] = 'high';
+      else if (last.every((r) => r.error < 0)) out[group] = 'low';
+    }
+    return out;
+  }
+
   const Predictions = {
     daysInMonth, monthEnd, shiftMonth, daysBetween,
     buildSeries, rateBetween, daysOfCover,
     demandClass, trendFactor, backtest, accuracyMetrics, grade, forecastNextMonth,
     seasonalIndex, suspectedDuplicates, bestSellers,
+    signedErrors, signedErrorRange, compareSnapshots, missStreaks,
   };
 
   root.Predictions = Predictions;

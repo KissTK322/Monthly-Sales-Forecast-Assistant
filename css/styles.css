@@ -551,3 +551,9 @@ html[data-theme=dark] .import-step{color:#0e1722}
 /* Export menu: when the button sits on the left (phones, iPhone landscape) the
    popover opens from its left edge instead of running off-screen. */
 .export-popover.align-left{left:0;right:auto}
+
+/* --- Forecast range band (step 0) and forecast log --- */
+.fc-spark-band{fill:var(--nav-indicator);opacity:.2}
+html[data-theme=dark] .fc-spark-band{opacity:.3}
+.fc-streak{margin:0 0 var(--space-3)}
+.fc-spark-range-tick{stroke:var(--ink);stroke-width:1.5;opacity:.55;vector-effect:non-scaling-stroke;pointer-events:none}

@@ -6,7 +6,7 @@
  * Files the user chooses (the Express CSV reports) never pass through this
  * worker: they are read from a File object in the page.
  */
-const VERSION = '1.5.7';
+const VERSION = '1.6.0';
 const CACHE = `monthly-forecast-${VERSION}`;
 
 const APP_FILES = [
@@ -17,6 +17,7 @@ const APP_FILES = [
   './js/engine.js',
   './js/import-express.js',
   './js/predictions.js',
+  './js/store.js',
   './js/motion.js',
   './js/export.js',
   './js/app.js',
