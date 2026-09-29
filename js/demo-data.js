@@ -208,16 +208,18 @@
       /* Saved before 1.6.11 with the old floor (cost x 1.15): a 13.5% margin
          "passed" then; the app must show it with the old formula, labelled. */
       { lines: [[priced[5], 100, (sku) => costOf(sku) / (1 - 0.135)]], hours: 0, note: 'old-formula', status: 'sent', legacy: true },
+      /* Quoted when the goods cost 26% less: today's cost puts it below the floor. */
+      { lines: [[priced[6], 60, null]], hours: 1, note: 'cost-rise', status: 'sent', costFactor: 1 / 1.35 },
     ];
     quotePlan.forEach((qp, i) => {
       const id = 'QT-D' + String(i + 1).padStart(3, '0'), owner = people[i % people.length], created = shift(today, -(2 + i * 3));
-      const lines = qp.lines.map(([sku, qty, priceFn, service]) => ({ kind: service ? 'service' : 'item', sku, qty, unit_cost: costOf(sku), market_ref: ref(sku), unit_price: priceFn ? round(priceFn(sku)) : service ? round(ref(sku)) : null }));
+      const lines = qp.lines.map(([sku, qty, priceFn, service]) => ({ kind: service ? 'service' : 'item', sku, qty, unit_cost: costOf(sku) === null ? null : round(costOf(sku) * (qp.costFactor || 1)), market_ref: ref(sku), unit_price: priceFn ? round(priceFn(sku)) : service ? round(ref(sku)) : null }));
       const p = SQ.priceQuote({ lines, labourHours: qp.hours, rules: qp.legacy ? SQ.withRules({ floor_basis: 'cost_plus' }) : rules });
       const rulesUsed = { ...p.rulesUsed };
       if (qp.legacy) delete rulesUsed.floor_basis; // old snapshots had no formula marker
       const order = qp.status === 'accepted' ? col.orders[2] : null;
       col.quotes.push({
-        id, customer: order ? order.customer : customer(20 + i), owner: order ? order.owner : owner.id, status: qp.status, labour_hours: qp.hours, sample: qp.note,
+        id, customer: order ? order.customer : customer(20 + i), customer_id: 'DEMO-C-' + pad2(order ? Number(order.customer.slice(-2)) : 20 + i), owner: order ? order.owner : owner.id, status: qp.status, labour_hours: qp.hours, sample: qp.note,
         order_id: order ? order.id : undefined,
         rules_used: rulesUsed, totals: { partsPrice: p.partsPrice, labourPrice: p.labourPrice, labourRate: p.labourRate, totalPrice: p.totalPrice, totalCost: p.totalCost, floor: p.floor, margin: p.margin, passesFloor: p.passesFloor, linesBelowFloor: p.linesBelowFloor, linesOverCeiling: p.linesOverCeiling },
         created_at: at(created, 6), updated_at: at(created, 6),
@@ -249,7 +251,19 @@
       if (last > 0) col.forecast_snapshots.push({ id: next + '|' + g.group, target_month: next, group: g.group, label: g.label, unit: g.unit, low: round(last * 0.85, 1), base: round(last, 1), high: round(last * 1.2, 1), no_upper_bound: false, method_version: METHOD_VERSION, window: 3, data_through: cat.completeThrough, sample: true, created_at: at(today, 7), updated_at: at(today, 7) });
     });
 
-    return { collections: col, catalog: fake ? cat : null, fake };
+    /* Past bills of the sample customers for the SKUs on their quotations,
+       so the price history under each price has something to show. */
+    const customerSales = [];
+    col.quotes.forEach((q, qi) => {
+      for (const l of col.quote_lines.filter((x) => x.quote_id === q.id && x.kind === 'item')) {
+        const base = ref(l.sku), times = 3 + (qi % 3);
+        for (let k = 0; k < times; k++) {
+          const qty = 20 + Math.round(random() * 60), price = base * (0.94 + random() * 0.08);
+          customerSales.push({ sku: l.sku, customer: q.customer_id, invoice: 'DH-' + q.id + '-' + l.pos + '-' + k, date: shift(end, -(12 + k * 17 + qi)), quantity: qty, amount: round(qty * price) });
+        }
+      }
+    });
+    return { collections: col, catalog: fake ? cat : null, fake, customerSales, customers: sampleCustomers() };
   }
   /* Blank when the product is not in the made-up catalogue: the app then
      shows the imported product's own name. */

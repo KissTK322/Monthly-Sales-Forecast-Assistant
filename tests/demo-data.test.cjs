@@ -58,6 +58,13 @@ function checkCoverage(result, label) {
   const old = c.quotes.find((q) => q.sample === 'old-formula');
   assert.ok(old && !old.rules_used.floor_basis && old.totals.passesFloor === true && old.totals.margin < 0.15, label + ': old-formula quote (13.5% margin passed then)');
   assert.ok(c.rule_changes.length >= 3, label + ': rule change history');
+  const rise = c.quotes.find((q) => q.sample === 'cost-rise');
+  const riseLines = c.quote_lines.filter((l) => l.quote_id === rise.id);
+  const cost = (sku) => c.products_extra.find((e) => e.id === sku)?.unit_cost ?? null;
+  assert.strictEqual(SQ.costRiseCheck({ lines: riseLines, labourHours: rise.labour_hours, rules: SQ.withRules(rise.rules_used), currentCost: cost }).flagged, true, label + ': cost-rise quotation is flagged');
+  assert.ok(c.quotes.every((q) => /^DEMO-C-\d\d$/.test(q.customer_id)), label + ': quotations point at sample customers');
+  const h = SQ.priceHistory(result.customerSales, { customerIds: [c.quotes[1].customer_id], sku: c.quote_lines.find((l) => l.quote_id === c.quotes[1].id).sku });
+  assert.ok(h.customer && h.customer.times >= 3, label + ': a sample customer has price history');
   if (result.catalog) {
     const B = require('../js/basket.js');
     const unit = new Map(result.catalog.products.map((p) => [p.sku, p.unit]));

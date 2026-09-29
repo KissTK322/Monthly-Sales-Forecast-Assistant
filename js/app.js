@@ -1290,6 +1290,7 @@ window.TrackB?.init({
  groupLabel,isUnlocked:()=>unlocked,
  round2:n=>n===null||n===undefined?n:Math.round(n*100)/100,
  demoGroups:()=>data.demo?[]:groupForecasts().rows.filter(r=>r.fc.value!==null).slice(0,5).map(r=>{const actual={};for(const l of r.groupLines){if(l.unit!==r.unitForGroup)continue;const m=l.date.slice(0,7);actual[m]=(actual[m]||0)+l.quantity}return {group:r.group,label:r.label,unit:r.unitForGroup,actual}}),
+ customerRecords:()=>data.customers.map(c=>({id:c.id,name:name(c)})),
  customerNames:()=>[...new Set(data.customers.map(c=>name(c)).filter(Boolean))].sort((x,y)=>x.localeCompare(y,'th')),
 });
 render();

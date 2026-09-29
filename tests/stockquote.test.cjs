@@ -163,3 +163,40 @@ test('rule limits: impossible values block, unusual ones only warn', () => {
   assert.strictEqual(SQ.checkRule('markup', 0.9), 'advise');
   assert.strictEqual(SQ.checkRule('markup', 0), 'impossible');
 });
+
+test('price history: this customer\'s last price and bills, market P25-P75 of 90 days', () => {
+  const sales = [
+    { sku: 'S', customer: 'C1', invoice: 'I1', date: '2026-07-01', quantity: 10, amount: 680 },  // 68
+    { sku: 'S', customer: 'C1', invoice: 'I2', date: '2026-08-12', quantity: 10, amount: 700 },  // 70  <- latest
+    { sku: 'S', customer: 'C1', invoice: 'I2', date: '2026-08-12', quantity: 5, amount: 0 },     // free line: ignored
+    { sku: 'S', customer: 'C2', invoice: 'I3', date: '2026-08-20', quantity: 10, amount: 740 },  // 74
+    { sku: 'S', customer: 'C2', invoice: 'I4', date: '2026-08-25', quantity: 10, amount: 720 },  // 72
+    { sku: 'S', customer: 'C3', invoice: 'I5', date: '2026-01-01', quantity: 10, amount: 999 },  // outside 90 days
+  ];
+  const h = SQ.priceHistory(sales, { customerIds: ['C1'], sku: 'S', endDate: '2026-08-31' });
+  assert.strictEqual(h.customer.price, 70);
+  assert.strictEqual(h.customer.date, '2026-08-12');
+  assert.strictEqual(h.customer.times, 2);
+  // market prices 68, 70, 72, 74: P25 = 69.5, P75 = 72.5
+  assert.strictEqual(h.market.p25, 69.5);
+  assert.strictEqual(h.market.p75, 72.5);
+  assert.strictEqual(SQ.priceHistory(sales, { customerIds: ['C9'], sku: 'S', endDate: '2026-08-31' }).customer, null);
+});
+
+test('cost rise: 1,821.43 quotation, goods cost 1,000 -> 1,200: floor 1,882.35, flagged', () => {
+  const rules = { markup_default: 1.25, min_margin: 0.15, tech_rate: 150, overhead_rate: 50, utilisation: 0.7 };
+  const lines = [{ kind: 'item', sku: 'X', qty: 10, unit_price: 125, unit_cost: 100 }];
+  const c = SQ.costRiseCheck({ lines, labourHours: 2, rules, currentCost: () => 120 });
+  near(c.before.totalPrice, 1821.43);
+  near(c.before.totalCost, 1400);
+  assert.strictEqual(c.before.passesFloor, true);
+  near(c.now.totalCost, 1600);                // 1,200 + 400
+  near(c.now.floor, 1882.35);                 // 1,600 / 0.85
+  assert.strictEqual(c.now.passesFloor, false);
+  assert.strictEqual(c.flagged, true);
+  assert.deepStrictEqual(c.rose, [{ sku: 'X', was: 100, now: 120 }]);
+  assert.strictEqual(lines[0].unit_cost, 100, 'the snapshot is not changed');
+  // a small rise that still passes, and no rise, are not flagged
+  assert.strictEqual(SQ.costRiseCheck({ lines, labourHours: 2, rules, currentCost: () => 105 }).flagged, false);
+  assert.strictEqual(SQ.costRiseCheck({ lines, labourHours: 2, rules, currentCost: () => 100 }).flagged, false);
+});

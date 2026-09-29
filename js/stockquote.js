@@ -304,6 +304,52 @@
     };
   }
 
+  /* ---------- price history and cost rises ---------- */
+
+  /* Linear-interpolated percentile of sorted numbers (p in 0..1). */
+  function percentile(sorted, p) {
+    if (!sorted.length) return null;
+    const i = (sorted.length - 1) * p, lo = Math.floor(i), hi = Math.ceil(i);
+    return sorted[lo] + (sorted[hi] - sorted[lo]) * (i - lo);
+  }
+  /* What a SKU really sold for (amount / quantity, priced lines only):
+     - customer: this customer's latest price, its date and how many bills
+     - market: P25-P75 of everyone's prices in the last 90 days of data */
+  function priceHistory(sales, { customerIds = [], sku, endDate, days = 90 }) {
+    const ids = new Set(customerIds);
+    const mine = [], market = [];
+    const from = endDate ? shiftDate(endDate, -(days - 1)) : null;
+    for (const s of sales || []) {
+      if (s.sku !== sku || !(s.quantity > 0) || !(s.amount > 0)) continue;
+      const price = s.amount / s.quantity;
+      if (ids.has(s.customer)) mine.push({ price, date: s.date, invoice: s.invoice });
+      if (from && s.date >= from && s.date <= endDate) market.push(price);
+    }
+    mine.sort((a, b) => b.date.localeCompare(a.date) || String(b.invoice).localeCompare(String(a.invoice)));
+    market.sort((a, b) => a - b);
+    return {
+      customer: mine.length ? { price: mine[0].price, date: mine[0].date, times: new Set(mine.map((m) => m.invoice || m.date)).size } : null,
+      market: market.length ? { p25: percentile(market, 0.25), p75: percentile(market, 0.75), n: market.length } : null,
+    };
+  }
+  /* A saved quotation re-checked against today's costs, prices unchanged.
+     lines: its snapshot lines ({ kind, sku, qty, unit_price, unit_cost });
+     currentCost(sku) -> number | null (null = keep the snapshot cost).
+     flagged = some cost rose and the quotation is now below its floor.
+     The snapshot itself is never changed. */
+  function costRiseCheck({ lines, labourHours = 0, rules, currentCost }) {
+    const snap = (lines || []).map((l) => ({ kind: l.kind, sku: l.sku, qty: l.qty, unit_price: l.unit_price, unit_cost: l.unit_cost, market_ref: l.market_ref }));
+    const before = priceQuote({ lines: snap, labourHours, rules });
+    const rose = [];
+    const today = snap.map((l) => {
+      const now = finiteOrNull(currentCost ? currentCost(l.sku) : null);
+      if (now !== null && l.unit_cost !== null && l.unit_cost !== undefined && now > l.unit_cost + 1e-9) rose.push({ sku: l.sku, was: l.unit_cost, now });
+      return { ...l, unit_cost: now === null ? l.unit_cost : now };
+    });
+    const now = priceQuote({ lines: today, labourHours, rules });
+    return { before, now, rose, flagged: rose.length > 0 && now.passesFloor === false };
+  }
+
   /* ---------- orders ---------- */
 
   const ORDER_STEPS = ['received', 'production', 'ready', 'shipping', 'delivered'];
@@ -338,7 +384,7 @@
     avgDailyUsage, daysOfCover, reorderPoint, stockState, roundUpToPack, orderQty, isPush,
     incomingFor, poLate, stockRow, byRisk,
     markupFor, partPrice, labourRate, labourCostPerHour, floorPrice, ceilingPrice, marginPct, median, marketRef, priceQuote, round2,
-    orderUrgency, balanceDue, nextStep, prevStep,
+    orderUrgency, balanceDue, nextStep, prevStep, percentile, priceHistory, costRiseCheck,
   };
   root.StockQuote = StockQuote;
   if (typeof module !== 'undefined') module.exports = StockQuote;
