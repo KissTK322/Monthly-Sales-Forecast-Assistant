@@ -732,3 +732,18 @@ html[data-theme=dark] .demo-bar .button{background:#1b1204;color:#f0b35c;border-
 html.tb-demo body{padding-top:var(--demo-bar-h,52px)}
 html.tb-demo nav{top:var(--demo-bar-h,52px)}
 @media(max-width:600px){html.tb-demo{--demo-bar-h:84px}.demo-bar{font-size:13px}}
+/* An open card (form + history) takes the full row; the others keep their height. */
+.tb-list{align-items:start}
+.tb-list .tb-card.open{grid-column:1/-1}
+.tb-list .tb-card.open .tb-card-more{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:var(--space-3) var(--space-5);align-items:start}
+.tb-more-side>h4{margin-top:0}
+@media(max-width:900px){.tb-list .tb-card.open .tb-card-more{display:block}}
+/* Phones: sample bar on one line, the four "today" cards as 2 x 2. */
+@media(max-width:600px){
+ html.tb-demo{--demo-bar-h:52px}
+ .demo-bar{flex-wrap:nowrap;justify-content:space-between;text-align:left}
+ .demo-bar-more{display:none}
+ .demo-bar .button{flex:none;min-height:40px;font-size:13px}
+ .tb-today-grid{grid-template-columns:1fr 1fr;gap:var(--space-2)}
+ .tb-today-card{min-height:108px;padding:var(--space-3)}
+}

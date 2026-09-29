@@ -235,7 +235,9 @@
 
     return { collections: col, catalog: fake ? cat : null, fake };
   }
-  function nameOf(cat, sku) { return (cat.products || []).find((p) => p.sku === sku)?.name || sku; }
+  /* Blank when the product is not in the made-up catalogue: the app then
+     shows the imported product's own name. */
+  function nameOf(cat, sku) { return (cat.products || []).find((p) => p.sku === sku)?.name || ''; }
   function unitOf(cat, sku) { return (cat.products || []).find((p) => p.sku === sku)?.unit || ''; }
 
   const DemoData = { SEED, buildDemo, rng };

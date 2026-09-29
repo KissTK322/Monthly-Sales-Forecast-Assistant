@@ -130,7 +130,7 @@
       bar.id = 'tb-demo-bar'; bar.className = 'demo-bar'; bar.setAttribute('role', 'status');
       document.body.prepend(bar);
     }
-    bar.innerHTML = '<span><strong>' + t('Showing sample data', 'กำลังดูข้อมูลตัวอย่าง') + '</strong> · ' + t('your own records are untouched and come back when you leave', 'ข้อมูลจริงของคุณไม่ถูกแตะ และจะกลับมาเมื่อออก') + '</span><button type="button" class="button" data-tb="demo-exit">' + t('Leave sample data', 'ออกจากโหมดตัวอย่าง') + '</button>';
+    bar.innerHTML = '<span><strong>' + t('Showing sample data', 'กำลังดูข้อมูลตัวอย่าง') + '</strong><span class="demo-bar-more"> · ' + t('your own records are untouched and come back when you leave', 'ข้อมูลจริงของคุณไม่ถูกแตะ และจะกลับมาเมื่อออก') + '</span></span><button type="button" class="button" data-tb="demo-exit">' + t('Leave sample data', 'ออกจากโหมดตัวอย่าง') + '</button>';
   }
   function resetUi() {
     Object.assign(ui, { costSearch: '', costPage: 0, ordersSearch: '', openCard: '', newForm: '', quoteOpen: '', draft: null, convertQuote: '', todayOpen: '', poPrefill: null });
@@ -392,15 +392,15 @@
     const steps = SQ().ORDER_STEPS, next = SQ().nextStep(steps, o.status), prev = SQ().prevStep(steps, o.status);
     const { u, text } = urgencyNote(o, today), open = ui.openCard === 'order:' + o.id, mayMove = canMoveOrder(o);
     return '<article class="tb-card tb-urgent-' + u + (open ? ' open' : '') + '" data-tb="card-toggle" data-kind="order" data-id="' + esc(o.id) + '" tabindex="0" aria-expanded="' + open + '">' +
-      '<header class="tb-card-head"><strong>' + esc(o.id) + '</strong><span class="tb-card-who">' + esc(o.customer || '—') + '</span>' +
-      (o.owner ? '<small class="muted">' + esc(personName(o.owner)) + '</small>' : '') + '</header>' +
+      '<div class="tb-card-head"><strong>' + esc(o.id) + '</strong><span class="tb-card-who">' + esc(o.customer || '—') + '</span>' +
+      (o.owner ? '<small class="muted">' + esc(personName(o.owner)) + '</small>' : '') + '</div>' +
       (text ? '<p class="tb-urgency">' + esc(text) + '</p>' : '') +
       stepper('order', o.status) +
       '<div class="tb-badges">' + paymentBadge(o) + deliveryBadge(o) + (o.total !== null && o.total !== undefined && o.total !== '' ? '<span class="tb-badge">' + esc(C.money(Number(o.total))) + '</span>' : '') + '</div>' +
       (mayMove ? '<div class="tb-actions">' +
         (next ? '<button type="button" class="button tb-next" data-tb="step-next" data-kind="order" data-id="' + esc(o.id) + '">' + esc(t('Next: ', 'ขั้นต่อไป: ') + lbl(ORDER_STEP_LABELS, next)) + ' →</button>' : '<span class="tb-done">✓ ' + t('Complete', 'เสร็จสิ้น') + '</span>') +
         (prev ? '<button type="button" class="button secondary tb-back" data-tb="step-back" data-kind="order" data-id="' + esc(o.id) + '" aria-label="' + esc(t('Back to ', 'ย้อนไป ') + lbl(ORDER_STEP_LABELS, prev)) + '">↶</button>' : '') + '</div>' : '') +
-      (open ? '<div class="tb-card-more">' + (canEditTracker('order') ? orderEditForm(o) : '') + noteForm('order', o.id, mayMove) + '<h4>' + t('History', 'ประวัติ') + '</h4>' + timelineHtml('order', o.id) + '</div>' : '') +
+      (open ? '<div class="tb-card-more"><div class="tb-more-main">' + (canEditTracker('order') ? orderEditForm(o) : '') + noteForm('order', o.id, mayMove) + '</div><div class="tb-more-side"><h4>' + t('History', 'ประวัติ') + '</h4>' + timelineHtml('order', o.id) + '</div></div>' : '') +
       '</article>';
   }
 
@@ -409,7 +409,7 @@
     const lead = poLead(p), late = SQ().poLate(p, today, lead), expected = poExpected(p), open = ui.openCard === 'po:' + p.id;
     const u = late ? 'red' : p.status !== 'received' && expected === today ? 'orange' : 'normal';
     return '<article class="tb-card tb-urgent-' + u + (open ? ' open' : '') + '" data-tb="card-toggle" data-kind="po" data-id="' + esc(p.id) + '" tabindex="0" aria-expanded="' + open + '">' +
-      '<header class="tb-card-head"><strong>' + esc(p.id) + '</strong><span class="tb-card-who">' + esc(p.sku) + ' · ' + esc(productLabel(p.sku)) + '</span>' + (p.supplier ? '<small class="muted">' + esc(p.supplier) + '</small>' : '') + '</header>' +
+      '<div class="tb-card-head"><strong>' + esc(p.id) + '</strong><span class="tb-card-who">' + esc(p.sku) + ' · ' + esc(productLabel(p.sku)) + '</span>' + (p.supplier ? '<small class="muted">' + esc(p.supplier) + '</small>' : '') + '</div>' +
       (late ? '<p class="tb-urgency">' + esc(t('Late: expected ', 'มาช้ากว่ากำหนด: ควรถึง ') + nowLabel(expected) + ' (' + t('lead ', 'lead ') + daysLabel(lead) + ')') + '</p>' : '') +
       stepper('po', p.status) +
       '<div class="tb-badges"><span class="tb-badge">' + esc(C.num(Number(p.qty) || 0, 2) + ' ' + productUnit(p.sku)) + '</span><span class="tb-badge tb-ship">' + esc(t('Ordered ', 'สั่ง ') + nowLabel(p.ordered_at) + (expected && p.status !== 'received' ? t(' · due ', ' · ควรถึง ') + nowLabel(expected) : '')) + '</span>' +
@@ -417,7 +417,7 @@
       (canEditTracker('po') ? '<div class="tb-actions">' +
         (next ? '<button type="button" class="button tb-next" data-tb="step-next" data-kind="po" data-id="' + esc(p.id) + '">' + esc(t('Next: ', 'ขั้นต่อไป: ') + lbl(PO_STEP_LABELS, next)) + ' →</button>' : '<span class="tb-done">✓ ' + t('In stock', 'เข้าสต็อกแล้ว') + '</span>') +
         (prev ? '<button type="button" class="button secondary tb-back" data-tb="step-back" data-kind="po" data-id="' + esc(p.id) + '" aria-label="' + esc(t('Back to ', 'ย้อนไป ') + lbl(PO_STEP_LABELS, prev)) + '">↶</button>' : '') + '</div>' : '') +
-      (open ? '<div class="tb-card-more">' + noteForm('po', p.id, canEditTracker('po')) + '<h4>' + t('History', 'ประวัติ') + '</h4>' + timelineHtml('po', p.id) + '</div>' : '') +
+      (open ? '<div class="tb-card-more"><div class="tb-more-main">' + noteForm('po', p.id, canEditTracker('po')) + '</div><div class="tb-more-side"><h4>' + t('History', 'ประวัติ') + '</h4>' + timelineHtml('po', p.id) + '</div></div>' : '') +
       '</article>';
   }
 
