@@ -159,6 +159,57 @@
     return rank(a) - rank(b) || (a.cover ?? Infinity) - (b.cover ?? Infinity) || a.sku.localeCompare(b.sku);
   }
 
+  /* ---------- rules: sales speed, markup tiers, limits ---------- */
+
+  /* Default markup by how fast a group sells (workshop p.31: never one
+     multiplier for every group). */
+  const TIER_MARKUP = Object.freeze({ fast: 1.2, mid: 1.25, slow: 1.35 });
+
+  /* Sales speed of each product group: distinct bills that include the group
+     in the 90 days ending on endDate, sorted high to low and cut into three
+     equal parts (first third fast, second mid, last third slow). Service
+     groups (77/88/99) are not priced by markup and are left out. */
+  function groupVelocity(sales, endDate, days = 90) {
+    if (!endDate) return [];
+    const from = shiftDate(endDate, -(days - 1));
+    const bills = new Map();
+    for (const s of sales || []) {
+      if (s.date < from || s.date > endDate || isService(s.sku)) continue;
+      const g = groupOf(s.sku);
+      if (!bills.has(g)) bills.set(g, new Set());
+      bills.get(g).add(s.invoice || s.id || s.date + '|' + s.sku);
+    }
+    const list = [...bills.entries()].map(([group, set]) => ({ group, bills: set.size }))
+      .sort((a, b) => b.bills - a.bills || a.group.localeCompare(b.group));
+    const n = list.length;
+    return list.map((x, i) => {
+      const tier = i < n / 3 ? 'fast' : i < (2 * n) / 3 ? 'mid' : 'slow';
+      return { ...x, rank: i + 1, tier, defaultMarkup: TIER_MARKUP[tier] };
+    });
+  }
+
+  /* impossible: cannot be saved. advise: outside it, an orange warning only.
+     Percent values are fractions (0.15 = 15%). */
+  const RULE_LIMITS = Object.freeze({
+    markup: { impossible: (v) => !(v > 0), advise: [1.1, 1.6] },
+    min_margin: { impossible: (v) => !(v >= 0 && v < 1), advise: [0.1, 0.3] },
+    tech_rate: { impossible: (v) => !(v >= 0), advise: [100, 400] },
+    overhead_rate: { impossible: (v) => !(v >= 0), advise: [20, 200] },
+    utilisation: { impossible: (v) => !(v > 0 && v <= 1), advise: [0.6, 0.85] },
+    safety_days: { impossible: (v) => !(v >= 0 && v <= 365), advise: [3, 14] },
+    review_days: { impossible: (v) => !(Number.isInteger(v) && v >= 1 && v <= 365), advise: [3, 14] },
+    push_days: { impossible: (v) => !(Number.isInteger(v) && v >= 1 && v <= 3650), advise: [60, 180] },
+    lead_days_normal: { impossible: (v) => !(Number.isInteger(v) && v >= 0 && v <= 365), advise: [1, 14] },
+    lead_days_special: { impossible: (v) => !(Number.isInteger(v) && v >= 0 && v <= 365), advise: [14, 60] },
+  });
+  /* 'ok' | 'advise' (outside the recommended range) | 'impossible' */
+  function checkRule(kind, value) {
+    const lim = RULE_LIMITS[kind];
+    if (!lim) return 'ok';
+    if (value === null || value === undefined || !Number.isFinite(value) || lim.impossible(value)) return 'impossible';
+    return value < lim.advise[0] || value > lim.advise[1] ? 'advise' : 'ok';
+  }
+
   /* ---------- quotation pricing ---------- */
 
   function markupFor(sku, rules) {
@@ -282,7 +333,7 @@
   }
 
   const StockQuote = {
-    DEFAULT_RULES, SERVICE_GROUPS, PO_STEPS, ORDER_STEPS, PAYMENT_STATES,
+    DEFAULT_RULES, SERVICE_GROUPS, TIER_MARKUP, RULE_LIMITS, groupVelocity, checkRule, PO_STEPS, ORDER_STEPS, PAYMENT_STATES,
     withRules, groupOf, isService, isSpecialOrder, shiftDate, daysBetween,
     avgDailyUsage, daysOfCover, reorderPoint, stockState, roundUpToPack, orderQty, isPush,
     incomingFor, poLate, stockRow, byRisk,

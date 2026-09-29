@@ -137,3 +137,29 @@ test('quotations saved with the old formula keep it: floor = cost x (1 + min mar
   assert.strictEqual(q.rulesUsed.floor_basis, 'cost_plus');
   assert.strictEqual(SQ.floorPrice(100, 1), null); // margin of 100% has no finite floor
 });
+
+test('sales speed: groups ranked by bills in 90 days, cut into three equal parts', () => {
+  // six groups with 6..1 bills in the window; one old bill and services ignored
+  const sales = [];
+  ['01', '02', '03', '04', '05', '06'].forEach((g, i) => {
+    for (let b = 0; b < 6 - i; b++) sales.push({ sku: g + '-100', date: '2026-08-20', invoice: g + 'B' + b, quantity: 1, amount: 10 });
+  });
+  sales.push({ sku: '06-100', date: '2026-05-01', invoice: 'old', quantity: 1, amount: 10 });
+  sales.push({ sku: '77-001', date: '2026-08-20', invoice: 'svc', quantity: 1, amount: 10 });
+  const v = SQ.groupVelocity(sales, '2026-08-31');
+  assert.deepStrictEqual(v.map((x) => x.group + ':' + x.bills + ':' + x.tier), ['01:6:fast', '02:5:fast', '03:4:mid', '04:3:mid', '05:2:slow', '06:1:slow']);
+  assert.deepStrictEqual(v.map((x) => x.defaultMarkup), [1.2, 1.2, 1.25, 1.25, 1.35, 1.35]);
+});
+
+test('rule limits: impossible values block, unusual ones only warn', () => {
+  assert.strictEqual(SQ.checkRule('utilisation', 0), 'impossible');
+  assert.strictEqual(SQ.checkRule('utilisation', 1.01), 'impossible');
+  assert.strictEqual(SQ.checkRule('utilisation', 1), 'advise');
+  assert.strictEqual(SQ.checkRule('utilisation', 0.7), 'ok');
+  assert.strictEqual(SQ.checkRule('min_margin', 1), 'impossible');
+  assert.strictEqual(SQ.checkRule('min_margin', 0.5), 'advise');
+  assert.strictEqual(SQ.checkRule('tech_rate', -1), 'impossible');
+  assert.strictEqual(SQ.checkRule('review_days', 2.5), 'impossible');
+  assert.strictEqual(SQ.checkRule('markup', 0.9), 'advise');
+  assert.strictEqual(SQ.checkRule('markup', 0), 'impossible');
+});

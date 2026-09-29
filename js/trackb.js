@@ -41,11 +41,11 @@
   const isSupervisor = () => role() === 'supervisor';
   const isSales = () => role() === 'sales';
 
-  /* The rules page was removed: the defaults in js/stockquote.js apply
-     (pending client confirmation). Saved settings, if any, are ignored. */
-  function rules() { return SQ().withRules({}); }
-  /* Cost and margin figures: management only (the default rule); the
-     supervisor and salespeople see pass / fail against the floor. */
+  /* Saved rules (Stock → Rules) over the defaults in js/stockquote.js;
+     each group's markup comes from its sales speed unless set. */
+  function rules() { return resolveRules(savedRuleValues()); }
+  /* Cost and margin figures: management always; the supervisor and
+     salespeople only when the "sales team sees cost" rule is on. */
   function canSeeCost() { return isManagement() || rules().sales_see_cost; }
   function canEditCost() { return isManagement(); }
   function canEditStock() { return isManagement() || isSupervisor(); }
@@ -135,7 +135,7 @@
     bar.innerHTML = '<span><strong>' + t('Showing sample data', 'กำลังดูข้อมูลตัวอย่าง') + '</strong><span class="demo-bar-more"> · ' + t('your own records are untouched and come back when you leave', 'ข้อมูลจริงของคุณไม่ถูกแตะ และจะกลับมาเมื่อออก') + '</span></span><button type="button" class="button" data-tb="demo-exit">' + t('Leave sample data', 'ออกจากโหมดตัวอย่าง') + '</button>';
   }
   function resetUi() {
-    Object.assign(ui, { costSearch: '', costPage: 0, ordersSearch: '', openCard: '', newForm: '', quoteOpen: '', draft: null, convertQuote: '', todayOpen: '', poPrefill: null });
+    Object.assign(ui, { costSearch: '', costPage: 0, ordersSearch: '', openCard: '', newForm: '', quoteOpen: '', draft: null, convertQuote: '', todayOpen: '', poPrefill: null, rulesDraft: null, rulesReview: false, ruleFocus: '' });
   }
   function enterDemo() {
     const data = C.data(), imported = !data.demo && data.sales.length;
@@ -634,8 +634,8 @@
     return '<span class="pill ' + tone + '">' + esc(lbl(STATE_LABELS, row.state)) + '</span>';
   }
 
-  function stockRows() {
-    const r = rules(), sales = salesRows(), end = endDate(), pos = S().list('purchase_orders'), extras = extrasMap();
+  function stockRows(r = rules()) {
+    const sales = salesRows(), end = endDate(), pos = S().list('purchase_orders'), extras = extrasMap();
     return soldSkus().filter((x) => !SQ().isService(x.sku)).map((x) => ({
       ...SQ().stockRow({ sku: x.sku, extra: extras.get(x.sku), sales, purchaseOrders: pos, rules: r, endDate: end }),
       revenue: x.revenue,
@@ -653,12 +653,11 @@
   function stockView() {
     const head = C.heading(t('Stock', 'สต็อก'), t('What to reorder and what to push', 'อะไรต้องสั่ง อะไรควรเร่งขาย'),
       t('Usage = quantity sold in the last 90 days of data ÷ 90. Reorder point = usage × lead days + safety stock. Services (groups 77/88/99) are not stock.', 'อัตราใช้ = จำนวนที่ขายใน 90 วันล่าสุดของข้อมูล ÷ 90 จุดสั่งซื้อ = อัตราใช้ × lead time + สต็อกกันขาด ค่าบริการ (กลุ่ม 77/88/99) ไม่นับเป็นสต็อก'));
-    const extraTabs = [['data', t('Cost & stock entry', 'กรอกต้นทุน/สต็อก')]];
+    const extraTabs = [['data', t('Cost & stock entry', 'กรอกต้นทุน/สต็อก')], ['rules', t('Rules', 'กฎการคำนวณ')]];
     const all = stockRows();
-    if (ui.stockTab === 'rules') ui.stockTab = 'health';
-    if (ui.stockTab === 'data') {
+    if (ui.stockTab === 'data' || ui.stockTab === 'rules') {
       const counts = { health: all.filter((x) => x.stock !== null).length, order: all.filter((x) => x.orderToday).length, push: all.filter((x) => x.stock !== null && x.push).length };
-      return head + stockTabBar(counts, extraTabs) + costsView(true);
+      return head + stockTabBar(counts, extraTabs) + (ui.stockTab === 'data' ? costsView(true) : rulesView());
     }
     if (!all.length) return head + stockTabBar({ health: 0, order: 0, push: 0 }, extraTabs) + needsData(t('Import the Express sales files first: stock is worked out for SKUs that sold.', 'นำเข้าไฟล์ขายจาก Express ก่อน ระบบคำนวณสต็อกจาก SKU ที่เคยขาย'));
     const seeCost = canSeeCost();
@@ -768,26 +767,26 @@
     return {
       total: l.line_price === null ? '—' : C.money(l.line_price),
       margin: !seeCost ? '' : l.margin === null ? '—' : C.pct(l.margin),
-      warn: warn.length ? '<ul class="tb-warn">' + warn.map((w) => '<li>' + esc(w) + '</li>').join('') + '</ul>' : '<span class="tb-ok">✓ ' + t('OK', 'ผ่าน') + '</span>',
+      warn: (warn.length ? '<ul class="tb-warn">' + warn.map((w) => '<li>' + esc(w) + '</li>').join('') + '</ul>' : '<span class="tb-ok">✓ ' + t('OK', 'ผ่าน') + '</span>') + whyCeiling(l),
       tone: l.belowFloor || l.overCeiling ? 'bad' : l.missingCost || l.missingPrice ? 'warn' : '',
     };
   }
   function totalsHtml(p, seeCost) {
     const rowsHtml = [
       [t('Parts and services', 'ค่าสินค้าและบริการ'), p.partsPrice === null ? '—' : C.money(p.partsPrice)],
-      [t('Labour', 'ค่าแรง') + ' (' + C.num(p.labourHours, 2) + t(' h × ', ' ชม. × ') + C.money(p.labourRate) + ')', C.money(p.labourPrice)],
+      [t('Labour', 'ค่าแรง') + ' (' + C.num(p.labourHours, 2) + t(' h × ', ' ชม. × ') + C.money(p.labourRate) + ')', C.money(p.labourPrice) + whyLabour(p, seeCost)],
       [t('Quote total', 'ราคารวม'), p.totalPrice === null ? '—' : '<strong>' + C.money(p.totalPrice) + '</strong>'],
     ];
     if (seeCost) rowsHtml.push(
       [t('Total cost', 'ต้นทุนรวม'), p.totalCost === null ? t('Unknown: a line has no cost', 'ยังไม่ทราบ มีบรรทัดที่ไม่มีต้นทุน') : C.money(p.totalCost)],
-      [floorLabel(p.rulesUsed), p.floor === null ? '—' : C.money(p.floor)],
-      [t('Margin', 'Margin'), p.margin === null ? '—' : C.pct(p.margin)]);
+      [floorLabel(p.rulesUsed), (p.floor === null ? '—' : C.money(p.floor)) + whyFloor(p, true)],
+      [t('Margin', 'Margin'), (p.margin === null ? '—' : C.pct(p.margin)) + whyMargin(p)]);
     const verdict = p.passesFloor === null
       ? '<p class="tb-verdict warn">' + esc(p.missingCost ? t('No cost yet: margin and floor cannot be checked', 'ยังไม่มีต้นทุน คำนวณ margin และ floor ไม่ได้') : t('Add a price to every line', 'ใส่ราคาให้ครบทุกบรรทัด')) + '</p>'
       : p.passesFloor ? '<p class="tb-verdict good">✓ ' + t('Passes the floor', 'ผ่าน floor') + '</p>' : '<p class="tb-verdict bad">✗ ' + t('Below the floor', 'ต่ำกว่า floor') + '</p>';
     const ceilingNote = p.linesOverCeiling ? '<p class="tb-verdict bad">' + C.num(p.linesOverCeiling) + t(' line(s) over the ceiling', ' บรรทัดเกินเพดานราคา') + '</p>' : '';
     const lineFloor = p.linesBelowFloor ? '<p class="tb-verdict bad">' + C.num(p.linesBelowFloor) + t(' line(s) below their floor', ' บรรทัดต่ำกว่า floor ของบรรทัด') + '</p>' : '';
-    return '<dl class="tb-totals">' + rowsHtml.map(([k, v]) => '<div><dt>' + esc(k) + '</dt><dd>' + v + '</dd></div>').join('') + '</dl>' + verdict + lineFloor + ceilingNote;
+    return '<dl class="tb-totals">' + rowsHtml.map(([k, v]) => '<div><dt>' + esc(k) + '</dt><dd>' + v + '</dd></div>').join('') + '</dl>' + verdict + (seeCost ? '' : whyFloor(p, false)) + lineFloor + ceilingNote;
   }
 
   function quoteEditor(d, readOnly) {
@@ -851,7 +850,7 @@
     const list = visibleQuotes().sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
     const q = ui.quoteSearch.trim().toLowerCase();
     const shown = q ? list.filter((x) => String(x.id).toLowerCase().includes(q) || String(x.customer || '').toLowerCase().includes(q)) : list;
-    const toolbar = '<div class="tb-toolbar">' + (canEditQuotes() ? '<button type="button" class="button" data-tb="q-new">+ ' + t('New quotation', 'สร้างใบเสนอราคา') + '</button>' : '') + (list.length ? quoteExportMenu(null) : '') + '</div>' +
+    const toolbar = '<div class="tb-toolbar">' + (canEditQuotes() ? '<button type="button" class="button" data-tb="q-new">+ ' + t('New quotation', 'สร้างใบเสนอราคา') + '</button>' : '') + (list.length ? quoteExportMenu(null) : '') + (isSales() ? '' : '<button type="button" class="button secondary" data-tb="open-rule" data-card="markup">' + t('Pricing rules', 'กฎราคา') + '</button>') + '</div>' +
       (list.length ? '<label class="tb-search">' + t('Search customer or QT number', 'ค้นหาชื่อลูกค้าหรือเลข QT') + '<input id="tb-quote-search" type="search" value="' + esc(ui.quoteSearch) + '" autocomplete="off"></label>' : '');
     if (!list.length) return head + toolbar + needsData(isSales() ? t('You have no quotations yet.', 'ยังไม่มีใบเสนอราคาของคุณ') : t('No quotations yet.', 'ยังไม่มีใบเสนอราคา'));
     const seeCost = canSeeCost();
@@ -1009,6 +1008,288 @@
     return C.panel(title, rows.length ? '<ul class="tb-today-list">' + rows.map((cells) => '<li>' + cells.map((c) => '<span>' + c + '</span>').join('') + '</li>').join('') + '</ul>' + (footer || '') : '<p class="empty">' + t('Nothing here today.', 'วันนี้ไม่มีรายการ') + '</p>');
   }
 
+  /* ---------- page: rules (stock page tab) ---------- */
+
+  /* Every value is one card: plain name + technical name, what it does and
+     what happens if it is set too high or low, a worked example that changes
+     as you type, the recommended range, and a reset for that card.
+     Values are kept as stored (fractions for percentages). */
+  Object.assign(ui, { rulesDraft: null, rulesReview: false, ruleFocus: '' });
+
+  const RULE_CARDS = [
+    { id: 'markup', title: ['Selling-price multiplier', 'ตัวคูณราคาขาย'], tech: 'markup', fields: [],
+      explain: ['Cost × markup = suggested selling price, set per product group by how fast it sells. Too low and the price barely covers cost; too high and customers go elsewhere.', 'ต้นทุน × markup = ราคาขายที่แนะนำ ตั้งแยกตามกลุ่มสินค้าตามความเร็วการขาย ตั้งต่ำไปราคาแทบไม่พอต้นทุน ตั้งสูงไปลูกค้าอาจไปซื้อที่อื่น'] },
+    { id: 'min_margin', title: ['Lowest acceptable profit', 'กำไรขั้นต่ำที่ยอมรับได้'], tech: 'min margin', fields: [{ key: 'min_margin', kind: 'min_margin', pct: true, step: '0.5' }],
+      explain: ['A quotation whose profit is below this share of the selling price is flagged "below the floor". Too low lets thin deals through; too high flags most quotations.', 'ใบเสนอราคาที่กำไรต่ำกว่าสัดส่วนนี้ของราคาขายจะขึ้นว่า "ต่ำกว่า floor" ตั้งต่ำไปดีลกำไรบางจะหลุดผ่าน ตั้งสูงไปเกือบทุกใบจะไม่ผ่าน'] },
+    { id: 'tech_rate', title: ['Technician pay per hour', 'ค่าจ้างช่างต่อชั่วโมง'], tech: 'technician rate', fields: [{ key: 'tech_rate', kind: 'tech_rate', step: '1', unit: 'baht' }],
+      explain: ['What one technician hour costs the company in pay. It is part of the labour cost and the labour price.', 'ค่าจ้างช่าง 1 ชั่วโมงที่บริษัทจ่ายจริง ใช้คิดทั้งต้นทุนค่าแรงและราคาค่าแรงที่คิดลูกค้า'] },
+    { id: 'overhead_rate', title: ['Running cost per hour', 'ค่าใช้จ่ายแฝงต่อชั่วโมง'], tech: 'overhead', fields: [{ key: 'overhead_rate', kind: 'overhead_rate', step: '1', unit: 'baht' }],
+      explain: ['Machines, power and tools spread over each working hour. Left out, labour looks cheaper than it is.', 'ค่าเครื่องจักร ไฟ และเครื่องมือ เฉลี่ยต่อชั่วโมงทำงาน ถ้าไม่ใส่ ค่าแรงจะดูถูกกว่าความจริง'] },
+    { id: 'utilisation', title: ['Share of hours that are billable', 'สัดส่วนเวลาที่ช่างทำงานได้เงินจริง'], tech: 'utilisation', fields: [{ key: 'utilisation', kind: 'utilisation', pct: true, step: '1' }],
+      explain: ['Technicians do not spend every hour on work that can be billed. At 100% the labour charged to customers will not cover their pay.', 'ช่างไม่ได้ทำงานที่คิดเงินได้ทุกชั่วโมง ถ้าตั้ง 100% ค่าแรงที่คิดลูกค้าจะไม่พอจ่ายช่าง'] },
+    { id: 'safety_days', title: ['Stock kept against running out', 'สต็อกกันขาด'], tech: 'safety stock', fields: [{ key: 'safety_days', kind: 'safety_days', step: '1', unit: 'days' }],
+      explain: ['Extra days of usage kept on hand for late deliveries or a busy week. Too few and you run out; too many and money sits on the shelf.', 'สต็อกเผื่อไว้เป็นจำนวนวันของอัตราใช้ กันของมาช้าหรือยอดขายพุ่ง ตั้งน้อยไปของขาด ตั้งมากไปเงินจมกับของในโกดัง'] },
+    { id: 'review_days', title: ['Stock check cycle', 'รอบเช็กสต็อก'], tech: 'review days', fields: [{ key: 'review_days', kind: 'review_days', step: '1', unit: 'days' }],
+      explain: ['How often stock is checked and ordered. An order covers this many days plus the lead time. Longer cycles mean bigger orders.', 'เช็กสต็อกและสั่งของทุกกี่วัน ของที่สั่งแต่ละครั้งต้องพอใช้ตามรอบนี้บวก lead time รอบยาวขึ้นแปลว่าสั่งครั้งละมากขึ้น'] },
+    { id: 'push_days', title: ['Slow-moving stock threshold', 'เกณฑ์ของค้างนาน'], tech: 'push threshold', fields: [{ key: 'push_days', kind: 'push_days', step: '1', unit: 'days' }],
+      explain: ['Stock that would last longer than this is listed under "push to sell". Too low lists normal stock; too high hides money tied up.', 'สต็อกที่พอใช้นานเกินจำนวนวันนี้จะขึ้นในรายการ "ควรเร่งขาย" ตั้งต่ำไปของปกติก็ขึ้น ตั้งสูงไปจะไม่เห็นเงินที่จมอยู่'] },
+    { id: 'lead', title: ['Waiting time for deliveries', 'ระยะรอของ'], tech: 'lead time', fields: [{ key: 'lead_days_normal', kind: 'lead_days_normal', step: '1', unit: 'days', label: ['Normal', 'ปกติ'] }, { key: 'lead_days_special', kind: 'lead_days_special', step: '1', unit: 'days', label: ['Special order', 'สั่งพิเศษ'] }],
+      explain: ['Days from ordering until the goods arrive, used when a SKU has no lead time of its own. Too short and orders are placed too late.', 'จำนวนวันตั้งแต่สั่งจนของมาถึง ใช้เมื่อ SKU ไม่มี lead time ของตัวเอง ตั้งสั้นไปจะสั่งช้าเกินไป'] },
+    { id: 'sales_see_cost', title: ['Sales team sees cost', 'ฝ่ายขายเห็นต้นทุน'], tech: 'cost visibility', fields: [],
+      explain: ['Off: the supervisor and salespeople see only pass / fail against the floor, with no cost or margin figures.', 'ปิด: หัวหน้าฝ่ายขายและพนักงานขายเห็นแค่ ผ่าน/ไม่ผ่าน floor ไม่เห็นตัวเลขต้นทุนและ margin'] },
+  ];
+  const ruleCard = (id) => RULE_CARDS.find((c) => c.id === id);
+
+  /* Sales speed per group, worked out once per dataset (not per render). */
+  let velocityCache = null;
+  function velocity() {
+    const sales = salesRows(), end = endDate();
+    if (!velocityCache || velocityCache.sales !== sales || velocityCache.end !== end || velocityCache.length !== sales.length) {
+      velocityCache = { sales, end, length: sales.length, value: SQ().groupVelocity(sales, end) };
+    }
+    return velocityCache.value;
+  }
+  function savedRuleValues() { return (S().get('settings', 'rules') || {}).values || {}; }
+  /* Stored values + defaults; a group's markup = its own, else its speed tier's. */
+  function resolveRules(values) {
+    const v = values || {}, byGroup = {};
+    for (const x of velocity()) byGroup[x.group] = x.defaultMarkup;
+    return SQ().withRules({ ...v, markup_by_group: { ...byGroup, ...(v.markup_by_group || {}) } });
+  }
+  /* The draft is a copy of the saved rules; it starts again whenever the
+     saved rules differ from the ones it was copied from (another save, or
+     sample data switched on / off), so stale edits never leak into it. */
+  function draftValues() {
+    const base = JSON.stringify(savedRuleValues());
+    if (!ui.rulesDraft || ui.rulesDraftBase !== base) { ui.rulesDraft = JSON.parse(base); ui.rulesDraftBase = base; ui.rulesReview = false; }
+    return ui.rulesDraft;
+  }
+
+  const TIER_LABELS = { fast: ['Fast', 'ขายเร็ว'], mid: ['Medium', 'ขายกลาง'], slow: ['Slow', 'ขายช้า'] };
+  const fmtRule = (field, v) => (v === null || v === undefined || !Number.isFinite(v) ? '—' : field.pct ? C.num(v * 100, 1) + '%' : C.num(v, field.unit === 'baht' ? 2 : v % 1 ? 2 : 0) + (field.unit === 'days' ? t(' days', ' วัน') : field.unit === 'baht' ? t(' baht', ' บาท') : ''));
+  const adviseText = (field) => { const a = SQ().RULE_LIMITS[field.kind].advise; return field.pct ? C.num(a[0] * 100, 0) + '–' + C.num(a[1] * 100, 0) + '%' : C.num(a[0], a[0] % 1 ? 2 : 0) + '–' + C.num(a[1], a[1] % 1 ? 2 : 0) + (field.unit === 'days' ? t(' days', ' วัน') : field.unit === 'baht' ? t(' baht', ' บาท') : ''); };
+
+  /* A real SKU for the stock examples: the best seller with usage. */
+  function exampleSku() {
+    const row = soldSkus().find((x) => !SQ().isService(x.sku) && SQ().avgDailyUsage(salesRows(), x.sku, endDate()) > 0);
+    return row ? { sku: row.sku, usage: SQ().avgDailyUsage(salesRows(), row.sku, endDate()), unit: productUnit(row.sku) } : { sku: '', usage: 10, unit: '' };
+  }
+  /* Worked example for a card, from the draft values. */
+  function ruleExample(id, r) {
+    const m = (n) => C.money(n);
+    if (id === 'min_margin') {
+      const floor = SQ().floorPrice(1000, r.min_margin);
+      return floor === null ? t('Cannot be worked out at 100% or more.', 'คำนวณไม่ได้เมื่อ 100% ขึ้นไป') : t('Total cost ', 'ต้นทุนรวม ') + m(1000) + ' ÷ (1 − ' + C.pct(r.min_margin) + ') = floor ' + m(floor) + t(' · selling below this earns less than ', ' · ขายต่ำกว่านี้ได้กำไรไม่ถึง ') + C.pct(r.min_margin);
+    }
+    if (id === 'tech_rate' || id === 'overhead_rate' || id === 'utilisation') {
+      const rate = r.utilisation > 0 ? SQ().labourRate({ techRate: r.tech_rate, overheadRate: r.overhead_rate, utilisation: r.utilisation }) : null;
+      return '(' + m(r.tech_rate) + ' + ' + m(r.overhead_rate) + ') ÷ ' + C.pct(r.utilisation) + ' = ' + (rate === null ? '—' : t('charged ', 'คิดลูกค้า ') + m(rate) + t(' an hour', ' ต่อชั่วโมง')) + t(' · real cost ', ' · ต้นทุนจริง ') + m(r.tech_rate + r.overhead_rate) + t(' an hour', ' ต่อชั่วโมง');
+    }
+    const ex = exampleSku(), u = ex.usage, unit = ex.unit ? ' ' + ex.unit : '', name = ex.sku ? ex.sku + ' ' : '';
+    if (id === 'safety_days') return name + t('uses ', 'ใช้วันละ ') + C.num(u, 1) + unit + t(' a day × ', ' × ') + C.num(r.safety_days, 1) + t(' days = keep ', ' วัน = กันไว้ ') + C.num(u * r.safety_days, 0) + unit;
+    if (id === 'review_days') return '(' + C.num(r.review_days) + ' + lead ' + C.num(r.lead_days_normal) + t(') days × ', ') วัน × ใช้วันละ ') + C.num(u, 1) + ' = ' + t('order enough for ', 'สั่งให้พอ ') + C.num((r.review_days + r.lead_days_normal) * u, 0) + unit + t(' (before stock on hand)', ' (ก่อนหักสต็อกที่มี)');
+    if (id === 'push_days') { const stock = u * 120; return t('Stock ', 'สต็อก ') + C.num(stock, 0) + unit + ' ÷ ' + C.num(u, 1) + t(' a day = ', ' ต่อวัน = พอใช้ ') + C.num(120) + t(' days', ' วัน') + (120 > r.push_days ? t(' > ', ' > ') + C.num(r.push_days) + t(' → push to sell', ' → ควรเร่งขาย') : t(' ≤ ', ' ≤ ') + C.num(r.push_days) + t(' → normal', ' → ปกติ')); }
+    if (id === 'lead') return C.num(u, 1) + unit + t(' a day × ', ' ต่อวัน × ') + C.num(r.lead_days_normal) + t(' days + safety ', ' วัน + กันขาด ') + C.num(u * r.safety_days, 0) + ' = ' + t('reorder at ', 'จุดสั่งซื้อ ') + C.num(u * r.lead_days_normal + u * r.safety_days, 0) + unit;
+    if (id === 'sales_see_cost') return r.sales_see_cost ? t('On: the supervisor and salespeople see cost and margin.', 'เปิด: หัวหน้าฝ่ายขายและพนักงานขายเห็นต้นทุนและ margin') : t('Off: they see "passes / below the floor" only.', 'ปิด: เห็นแค่ "ผ่าน / ต่ำกว่า floor"');
+    return '';
+  }
+  function markupExample(x) { return C.money(100) + ' × ' + C.num(x, 2) + ' = ' + t('sell ', 'ขาย ') + C.money(100 * x) + ' (' + t('profit ', 'กำไร ') + (x > 0 ? C.pct(1 - 1 / x) : '—') + t(' of the price)', ' ของราคาขาย)'); }
+  function fieldStatus(field, v) {
+    const s = SQ().checkRule(field.kind, v);
+    if (s === 'impossible') return '<span class="tb-rule-bad">' + esc(t('Not possible: this value cannot be saved.', 'ค่านี้เป็นไปไม่ได้ บันทึกไม่ได้')) + '</span>';
+    if (s === 'advise') return '<span class="tb-rule-warn">' + esc(t('Outside the recommended ', 'นอกช่วงที่แนะนำ ') + adviseText(field)) + '</span>';
+    return '';
+  }
+
+  function ruleCardHtml(card, r, editable) {
+    const dis = editable ? '' : ' disabled';
+    let body = '';
+    if (card.id === 'markup') {
+      const rows = velocity().map((x) => {
+        const v = r.markup_by_group[x.group];
+        const own = (draftValues().markup_by_group || {})[x.group];
+        return '<tr><td>' + esc(C.groupLabel(x.group)) + '</td><td><span class="pill ' + (x.tier === 'fast' ? 'good' : x.tier === 'slow' ? 'warn' : '') + '">' + esc(lbl(TIER_LABELS, x.tier)) + '</span><small>' + C.num(x.bills) + t(' bills in 90 days', ' บิลใน 90 วัน') + '</small></td>' +
+          '<td><input class="tb-input" data-tb-rule="markup" data-group="' + esc(x.group) + '" type="number" step="0.01" inputmode="decimal" value="' + esc(own ?? '') + '" placeholder="' + esc(x.defaultMarkup) + '"' + dis + ' aria-label="' + esc('markup ' + x.group) + '"></td>' +
+          '<td id="tb-mk-ex-' + esc(x.group) + '">' + esc(markupExample(v)) + '<br>' + fieldStatus({ kind: 'markup' }, v) + '</td></tr>';
+      });
+      body = '<p class="tb-rule-how">' + esc(t('Speed: groups sorted by the number of bills in the last 90 days of data, cut into three equal parts (fast, medium, slow). Defaults: fast 1.20, medium 1.25, slow 1.35. Blank = the default for its speed.', 'ความเร็ว: เรียงกลุ่มตามจำนวนบิลที่ขายใน 90 วันล่าสุดของข้อมูล แล้วแบ่งเป็น 3 ส่วนเท่าๆ กัน (เร็ว กลาง ช้า) ค่าเริ่มต้น: เร็ว 1.20 กลาง 1.25 ช้า 1.35 เว้นว่าง = ใช้ค่าตามความเร็ว')) + '</p>' +
+        (rows.length ? C.table([t('Product group', 'กลุ่มสินค้า'), t('Sales speed', 'ความเร็วการขาย'), 'markup', t('Example (cost 100)', 'ตัวอย่าง (ต้นทุน 100)')], rows) : '<p class="empty">' + t('No sales to rank the groups yet.', 'ยังไม่มีข้อมูลขายให้จัดลำดับกลุ่ม') + '</p>') +
+        '<p class="tb-rule-range">' + esc(t('Recommended ', 'ช่วงที่แนะนำ ') + '1.10–1.60 · ' + t('below 1.00 sells under cost', 'ต่ำกว่า 1.00 คือขายต่ำกว่าทุน')) + '</p>';
+    } else if (card.id === 'sales_see_cost') {
+      body = '<label class="tb-switch"><input type="checkbox" data-tb-rule="sales_see_cost" role="switch"' + (r.sales_see_cost ? ' checked' : '') + dis + '><span>' + esc(t('Sales team sees cost and margin', 'ฝ่ายขายเห็นต้นทุนและ margin')) + '</span></label>';
+    } else {
+      body = '<div class="tb-rule-fields">' + card.fields.map((f) => {
+        const v = r[f.key];
+        return '<label>' + esc(f.label ? t(...f.label) : t('Value', 'ค่า')) + '<span class="tb-rule-input"><input class="tb-input" data-tb-rule="' + f.key + '" type="number" inputmode="decimal" step="' + f.step + '" value="' + esc(f.pct ? Math.round(v * 10000) / 100 : v) + '"' + dis + '><span>' + esc(f.pct ? '%' : f.unit === 'days' ? t('days', 'วัน') : f.unit === 'baht' ? t('baht', 'บาท') : '') + '</span></span>' +
+          '<small class="tb-rule-status" id="tb-rs-' + f.key + '">' + fieldStatus(f, v) + '</small></label>';
+      }).join('') + '</div>' +
+        '<p class="tb-rule-range">' + esc(card.fields.map((f) => (f.label ? t(...f.label) + ' ' : '') + t('recommended ', 'ช่วงที่แนะนำ ') + adviseText(f)).join(' · ')) + '</p>';
+    }
+    const example = card.id === 'markup' ? '' : '<p class="tb-rule-example" id="tb-rex-' + card.id + '"><span>' + t('Example', 'ตัวอย่าง') + '</span> ' + esc(ruleExample(card.id, r)) + '</p>';
+    return '<article class="tb-rule-card' + (ui.ruleFocus === card.id ? ' focus' : '') + '" id="tb-rule-' + card.id + '"><div class="tb-rule-head"><h3>' + esc(t(...card.title)) + ' <small>(' + esc(card.tech) + ')</small></h3>' +
+      (editable ? '<button type="button" class="button secondary tb-rule-reset" data-tb="rule-reset" data-card="' + card.id + '">' + t('Reset to default', 'คืนค่าเริ่มต้น') + '</button>' : '') + '</div>' +
+      '<p class="tb-rule-explain">' + esc(t(...card.explain)) + '</p>' + body + example + '</article>';
+  }
+
+  /* What changes between the saved rules and the draft, for the review and the history. */
+  function ruleChanges(before, after) {
+    const out = [];
+    for (const card of RULE_CARDS) for (const f of card.fields) {
+      if (before[f.key] !== after[f.key]) out.push({ key: f.key, label_en: card.title[0] + (f.label ? ' · ' + f.label[0] : ''), label_th: card.title[1] + (f.label ? ' · ' + f.label[1] : ''), old: fmtRule(f, before[f.key]), new: fmtRule(f, after[f.key]) });
+    }
+    for (const x of velocity()) {
+      const a = before.markup_by_group[x.group], b = after.markup_by_group[x.group];
+      if (a !== b) out.push({ key: 'markup_' + x.group, label_en: 'Markup · ' + x.group, label_th: 'Markup · ' + C.groupLabel(x.group), old: C.num(a, 2), new: C.num(b, 2) });
+    }
+    if (!!before.sales_see_cost !== !!after.sales_see_cost) out.push({ key: 'sales_see_cost', label_en: 'Sales team sees cost', label_th: 'ฝ่ายขายเห็นต้นทุน', old: before.sales_see_cost ? t('On', 'เปิด') : t('Off', 'ปิด'), new: after.sales_see_cost ? t('On', 'เปิด') : t('Off', 'ปิด') });
+    return out;
+  }
+  function draftHasImpossible(r) {
+    for (const card of RULE_CARDS) for (const f of card.fields) if (SQ().checkRule(f.kind, r[f.key]) === 'impossible') return true;
+    return velocity().some((x) => SQ().checkRule('markup', r.markup_by_group[x.group]) === 'impossible');
+  }
+
+  /* Impact of the draft, worked out before saving. Saved quotations are not
+     changed; the count says how they would come out priced today. */
+  function ruleImpact(before, after) {
+    const open = S().list('quotes').filter((q) => q.status !== 'accepted');
+    let toFail = 0, toPass = 0;
+    for (const q of open) {
+      const lines = quoteLines(q.id).map((l) => ({ kind: l.kind, sku: l.sku, qty: l.qty, unit_cost: l.unit_cost, unit_price: l.unit_price, market_ref: l.market_ref }));
+      const a = SQ().priceQuote({ lines, labourHours: q.labour_hours || 0, rules: before }).passesFloor;
+      const b = SQ().priceQuote({ lines, labourHours: q.labour_hours || 0, rules: after }).passesFloor;
+      if (a === true && b === false) toFail++;
+      if (a === false && b === true) toPass++;
+    }
+    const rowsA = stockRows(before), rowsB = stockRows(after);
+    const count = (rows, f) => rows.filter(f).length;
+    const rate = (r) => (r.utilisation > 0 ? SQ().labourRate({ techRate: r.tech_rate, overheadRate: r.overhead_rate, utilisation: r.utilisation }) : null);
+    return {
+      open: open.length, toFail, toPass,
+      order: [count(rowsA, (x) => x.orderToday), count(rowsB, (x) => x.orderToday)],
+      push: [count(rowsA, (x) => x.stock !== null && x.push), count(rowsB, (x) => x.stock !== null && x.push)],
+      rate: [rate(before), rate(after)],
+    };
+  }
+
+  function rulesView() {
+    const editable = isManagement();
+    const saved = resolveRules(savedRuleValues()), r = resolveRules(draftValues());
+    const changes = ruleChanges(saved, r), impossible = draftHasImpossible(r);
+    const note = '<p class="note">' + (editable ? t('Every value feeds the stock and quotation pages. Saved quotations keep the rules they were made with.', 'ทุกค่าที่นี่ใช้ในหน้าสต็อกและใบเสนอราคา ใบเสนอราคาที่บันทึกแล้วเก็บกฎ ณ วันที่ออกใบไว้') : t('Read only: only management can change these rules.', 'อ่านอย่างเดียว เฉพาะผู้บริหารแก้กฎได้')) + ' ' + t('Defaults pending client confirmation.', 'ค่าเริ่มต้นรอลูกค้ายืนยัน') + '</p>';
+    let review = '';
+    if (ui.rulesReview && editable && changes.length && !impossible) {
+      const im = ruleImpact(saved, r);
+      const arrow = (a, b, unit) => C.num(a) + ' → ' + C.num(b) + (unit || '') + (a === b ? t(' (no change)', ' (ไม่เปลี่ยน)') : '');
+      review = '<section class="panel tb-rule-review" id="tb-rule-review-box" aria-live="polite"><h2>' + t('Check the effect before saving', 'ดูผลกระทบก่อนบันทึก') + '</h2><ul>' +
+        '<li>' + esc(t('Open quotations (', 'ใบเสนอราคาที่ยังเปิดอยู่ (') + C.num(im.open) + t(') priced with the new rules: ', ' ใบ) ถ้าคิดด้วยกฎใหม่: ') + C.num(im.toFail) + t(' would change from passing to below the floor', ' ใบจะเปลี่ยนจากผ่านเป็นต่ำกว่า floor') + (im.toPass ? ', ' + C.num(im.toPass) + t(' from below to passing', ' ใบจากต่ำกว่าเป็นผ่าน') : '') + t('. The saved quotations themselves do not change.', ' ตัวใบที่บันทึกไว้ไม่เปลี่ยน')) + '</li>' +
+        '<li>' + esc(t('Order today: ', 'ของที่ต้องสั่งวันนี้: ') + arrow(im.order[0], im.order[1], t(' items', ' รายการ'))) + '</li>' +
+        '<li>' + esc(t('Push to sell: ', 'ของที่ควรเร่งขาย: ') + arrow(im.push[0], im.push[1], t(' items', ' รายการ'))) + '</li>' +
+        (im.rate[0] !== im.rate[1] ? '<li>' + esc(t('Labour charged per hour: ', 'ค่าแรงที่คิดลูกค้าต่อชั่วโมง: ') + C.money(im.rate[0]) + ' → ' + C.money(im.rate[1])) + '</li>' : '') +
+        '</ul><h3>' + t('Values changing', 'ค่าที่จะเปลี่ยน') + '</h3><ul class="tb-rule-diff">' + changes.map((c) => '<li><strong>' + esc(t(c.label_en, c.label_th)) + '</strong> ' + esc(c.old) + ' → ' + esc(c.new) + '</li>').join('') + '</ul>' +
+        '<div class="tb-form-actions"><button type="button" class="button" data-tb="rules-confirm">' + t('Save these rules', 'ยืนยันบันทึก') + '</button><button type="button" class="button secondary" data-tb="rules-review-cancel">' + t('Keep editing', 'กลับไปแก้ต่อ') + '</button></div></section>';
+    }
+    const cards = '<div class="tb-rule-grid">' + RULE_CARDS.map((c) => ruleCardHtml(c, r, editable)).join('') + '</div>';
+    const saveBar = editable ? '<div class="tb-toolbar tb-sticky-actions" id="tb-rules-savebar">' + rulesSaveBar(changes.length, impossible) + '</div>' : '';
+    const history = S().list('rule_changes').sort((a, b) => String(b.at).localeCompare(String(a.at))).slice(0, 40);
+    const historyHtml = C.panel(t('Change history', 'ประวัติการแก้กฎ'), history.length ? '<ol class="tb-timeline tb-rule-history">' + history.map((h) => '<li><span class="tb-tl-time">' + esc(new Date(h.at).toLocaleString(C.state.lang === 'th' ? 'th-TH-u-ca-gregory' : 'en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })) + '</span><span class="tb-tl-who">' + esc(h.by) + '</span><span class="tb-tl-move">' + esc(t(h.label_en, h.label_th)) + ': ' + esc(h.old) + ' → ' + esc(h.new) + '</span></li>').join('') + '</ol>' : '<p class="note">' + t('No changes yet: the defaults are in use.', 'ยังไม่เคยแก้ ใช้ค่าเริ่มต้นอยู่') + '</p>');
+    return note + review + cards + saveBar + historyHtml;
+  }
+  function rulesSaveBar(changed, impossible) {
+    return '<button type="button" class="button" data-tb="rules-review"' + (!changed || impossible ? ' disabled' : '') + '>' + t('Save…', 'บันทึก…') + '</button>' +
+      '<span class="tb-rule-savenote">' + esc(impossible ? t('A value is not possible: fix the red one first.', 'มีค่าที่เป็นไปไม่ได้ แก้ค่าที่ขึ้นสีแดงก่อน') : changed ? C.num(changed) + t(' change(s) not saved yet', ' ค่าที่แก้ยังไม่บันทึก') : t('No changes', 'ยังไม่มีการแก้')) + '</span>' +
+      (changed ? '<button type="button" class="button secondary" data-tb="rules-discard">' + t('Discard changes', 'ยกเลิกที่แก้') + '</button>' : '');
+  }
+
+  /* Typing in a card: update the draft, then only that card's example,
+     warnings and the save bar, so the cursor stays where it is. */
+  function onRuleInput(el) {
+    if (!isManagement()) return;
+    const d = draftValues(), key = el.dataset.tbRule;
+    if (key === 'sales_see_cost') d.sales_see_cost = el.checked;
+    else if (key === 'markup') {
+      d.markup_by_group = { ...(d.markup_by_group || {}) };
+      if (el.value.trim() === '') delete d.markup_by_group[el.dataset.group]; else d.markup_by_group[el.dataset.group] = Number(el.value);
+    } else {
+      const card = RULE_CARDS.find((c) => c.fields.some((f) => f.key === key)), f = card.fields.find((x) => x.key === key);
+      if (el.value.trim() === '') delete d[key]; else d[key] = f.pct ? Number(el.value) / 100 : Number(el.value);
+    }
+    ui.rulesReview = false;
+    const r = resolveRules(d);
+    for (const card of RULE_CARDS) {
+      const ex = document.getElementById('tb-rex-' + card.id);
+      if (ex) ex.innerHTML = '<span>' + t('Example', 'ตัวอย่าง') + '</span> ' + esc(ruleExample(card.id, r));
+      for (const f of card.fields) { const st = document.getElementById('tb-rs-' + f.key); if (st) st.innerHTML = fieldStatus(f, r[f.key]); }
+    }
+    if (key === 'markup') { const cell = document.getElementById('tb-mk-ex-' + el.dataset.group); if (cell) cell.innerHTML = esc(markupExample(r.markup_by_group[el.dataset.group])) + '<br>' + fieldStatus({ kind: 'markup' }, r.markup_by_group[el.dataset.group]); }
+    document.getElementById('tb-rule-review-box')?.remove();
+    const bar = document.getElementById('tb-rules-savebar');
+    if (bar) bar.innerHTML = rulesSaveBar(ruleChanges(resolveRules(savedRuleValues()), r).length, draftHasImpossible(r));
+  }
+  function saveRulesDraft() {
+    if (!isManagement()) return;
+    const saved = resolveRules(savedRuleValues()), draft = draftValues(), r = resolveRules(draft);
+    if (draftHasImpossible(r)) return;
+    const changes = ruleChanges(saved, r);
+    if (!changes.length) return;
+    const at = new Date().toISOString();
+    S().save('settings', { id: 'rules', values: JSON.parse(JSON.stringify(draft)) });
+    for (const c of changes) S().save('rule_changes', { ...c, at, by: actor() });
+    ui.rulesDraft = null; ui.rulesReview = false;
+    C.toast(t('Rules saved: ', 'บันทึกกฎแล้ว: ') + C.num(changes.length) + t(' change(s).', ' ค่า'));
+    C.render();
+  }
+  function resetRuleCard(id) {
+    if (!isManagement()) return;
+    const d = draftValues(), card = ruleCard(id);
+    if (id === 'markup') delete d.markup_by_group;
+    else if (id === 'sales_see_cost') delete d.sales_see_cost;
+    else for (const f of card.fields) delete d[f.key];
+    ui.rulesReview = false;
+    C.render();
+  }
+
+  /* ---------- "why this number?" in quotations ---------- */
+
+  function whyPop(title, steps, ruleId) {
+    const link = ruleId && (isManagement() || isSupervisor()) ? '<button type="button" class="row-action" data-tb="open-rule" data-card="' + ruleId + '">' + t('See this rule →', 'ดูกฎนี้ →') + '</button>' : '';
+    return '<details class="tb-why"><summary>' + t('Why this number?', 'ทำไมได้เท่านี้?') + '</summary><div class="tb-why-body" role="note"><strong>' + esc(title) + '</strong><ol>' + steps.map((s) => '<li>' + esc(s) + '</li>').join('') + '</ol>' + link + '</div></details>';
+  }
+  function whyFloor(p, seeCost) {
+    const r = p.rulesUsed, m = (n) => (seeCost ? C.money(n) : t('(hidden)', '(ซ่อน)'));
+    if (p.floor === null) return '';
+    const hourCost = r.tech_rate + r.overhead_rate;
+    const steps = [
+      t('Goods cost ', 'ต้นทุนของ ') + m(p.partsCost) + ' + ' + t('labour ', 'ค่าแรง ') + C.num(p.labourHours, 2) + t(' h × ', ' ชม. × ') + (seeCost ? '(' + C.money(r.tech_rate) + ' + ' + C.money(r.overhead_rate) + ') = ' + C.money(p.labourHours * hourCost) : t('(hidden)', '(ซ่อน)')) + ' → ' + t('total cost ', 'ต้นทุนรวม ') + m(p.totalCost),
+      r.floor_basis === 'cost_plus' ? m(p.totalCost) + ' × (1 + ' + C.pct(r.min_margin) + ') = floor ' + m(p.floor) + ' · ' + t('old formula', 'สูตรเดิม') : m(p.totalCost) + ' ÷ (1 − ' + C.pct(r.min_margin) + ') = floor ' + m(p.floor),
+      t('This quotation ', 'ราคาใบนี้ ') + C.money(p.totalPrice) + ' → ' + (p.passesFloor ? t('passes', 'ผ่าน') : t('below the floor', 'ต่ำกว่า floor')),
+    ];
+    return whyPop('Floor', steps, 'min_margin');
+  }
+  function whyLabour(p, seeCost) {
+    const r = p.rulesUsed;
+    const steps = [
+      seeCost ? '(' + t('pay ', 'ค่าช่าง ') + C.money(r.tech_rate) + ' + overhead ' + C.money(r.overhead_rate) + ') ÷ utilisation ' + C.pct(r.utilisation) + ' = ' + C.money(p.labourRate) + t(' an hour', ' ต่อชั่วโมง') : t('(pay + overhead: hidden) ÷ utilisation ', '(ค่าช่าง + overhead: ซ่อน) ÷ utilisation ') + C.pct(r.utilisation) + ' = ' + C.money(p.labourRate) + t(' an hour', ' ต่อชั่วโมง'),
+      C.num(p.labourHours, 2) + t(' h × ', ' ชม. × ') + C.money(p.labourRate) + ' = ' + C.money(p.labourPrice),
+    ];
+    return whyPop(t('Labour', 'ค่าแรง'), steps, 'utilisation');
+  }
+  function whyMargin(p) {
+    if (p.margin === null) return '';
+    return whyPop('Margin', [
+      '(' + t('price ', 'ราคา ') + C.money(p.totalPrice) + ' − ' + t('cost ', 'ต้นทุน ') + C.money(p.totalCost) + ') ÷ ' + C.money(p.totalPrice) + ' = ' + C.pct(p.margin),
+      t('Minimum ', 'ขั้นต่ำ ') + C.pct(p.rulesUsed.min_margin) + t(' of the selling price → ', ' ของราคาขาย → ') + (p.margin >= p.rulesUsed.min_margin - 1e-9 ? t('enough', 'ถึงเกณฑ์') : t('not enough', 'ไม่ถึงเกณฑ์')),
+    ], 'min_margin');
+  }
+  function whyCeiling(l) {
+    if (l.market_ref === null) return '';
+    return whyPop(t('Ceiling', 'เพดานราคา'), [
+      t('Median price actually sold in the last 90 days: ', 'ราคากลางที่ขายจริง 90 วันล่าสุด: ') + C.money(l.market_ref),
+      C.money(l.market_ref) + ' × 1.1 = ' + t('ceiling ', 'เพดาน ') + C.money(l.ceiling),
+      t('This line ', 'บรรทัดนี้ ') + (l.unit_price === null ? '—' : C.money(l.unit_price)) + ' → ' + (l.overCeiling ? t('over the ceiling', 'เกินเพดาน') : t('within', 'ไม่เกิน')),
+    ], null);
+  }
+
   function addQuoteLine() {
     if (!ui.draft || !canEditQuotes()) return;
     const box = document.getElementById('tb-q-sku'), qtyBox = document.getElementById('tb-q-qty');
@@ -1027,6 +1308,7 @@
 
   /* Open another Track B page the way the nav does. */
   function goTo(tab) {
+    if (tab !== 'stock') { ui.rulesDraft = null; ui.rulesReview = false; }
     if (!(ROLE_TABS[role()] || []).includes(tab)) return;
     C.state.tab = tab;
     C.render();
@@ -1070,6 +1352,8 @@
       submitForm(form);
     });
     /* Quote editor: every keystroke updates the draft and the figures in place. */
+    document.addEventListener('input', (e) => { const el = e.target.closest && e.target.closest('input[data-tb-rule]'); if (el && el.type !== 'checkbox') onRuleInput(el); });
+    document.addEventListener('change', (e) => { const el = e.target.closest && e.target.closest('input[data-tb-rule][type=checkbox]'); if (el) onRuleInput(el); });
     const onQuoteField = (e) => {
       const el = e.target.closest && e.target.closest('[data-tb-q]');
       if (!el || !ui.draft) return;
@@ -1147,6 +1431,18 @@
         return;
       }
       if (action === 'goto-stock-order') { ui.stockTab = 'order'; goTo('stock'); return; }
+      if (action === 'rule-reset') { resetRuleCard(b.dataset.card); return; }
+      if (action === 'rules-review') { ui.rulesReview = true; C.render(); requestAnimationFrame(() => document.getElementById('tb-rule-review-box')?.scrollIntoView({ block: 'start' })); return; }
+      if (action === 'rules-review-cancel') { ui.rulesReview = false; C.render(); return; }
+      if (action === 'rules-confirm') { saveRulesDraft(); return; }
+      if (action === 'rules-discard') { ui.rulesDraft = null; ui.rulesReview = false; C.render(); return; }
+      if (action === 'open-rule') {
+        if (!(isManagement() || isSupervisor())) return;
+        ui.stockTab = 'rules'; ui.ruleFocus = b.dataset.card;
+        goTo('stock');
+        requestAnimationFrame(() => { const card = document.getElementById('tb-rule-' + b.dataset.card); if (card) { card.scrollIntoView({ block: 'center' }); card.querySelector('input,button')?.focus({ preventScroll: true }); } });
+        return;
+      }
       if (action === 'q-new') { if (!canEditQuotes()) return; ui.quoteOpen = 'new'; ui.draft = newDraft(); ui.convertQuote = ''; C.render(); window.scrollTo(0, 0); return; }
       if (action === 'q-open') { ui.quoteOpen = b.dataset.id; ui.draft = null; ui.convertQuote = ''; C.render(); window.scrollTo(0, 0); return; }
       if (action === 'q-close') { ui.quoteOpen = ''; ui.draft = null; ui.convertQuote = ''; C.render(); return; }

@@ -96,7 +96,7 @@
     const cat = fake ? fakeCatalog(today, random) : catalog;
     const end = cat.end;
     const rules = SQ.withRules({});
-    const col = { products_extra: [], orders: [], purchase_orders: [], status_events: [], quotes: [], quote_lines: [], forecast_snapshots: [], settings: [] };
+    const col = { products_extra: [], orders: [], purchase_orders: [], status_events: [], quotes: [], quote_lines: [], forecast_snapshots: [], settings: [], rule_changes: [] };
     const people = cat.people.length ? cat.people : [{ id: 'DEMO-S-1', name: 'พนักงานตัวอย่าง 1' }];
     const customer = (n) => 'ลูกค้าตัวอย่าง ' + pad2(n);
     let eventNo = 0;
@@ -121,7 +121,10 @@
     const specialIndex = items.map((sku, i) => i).reverse().find((i) => plan[i] === 'healthy' && !orderGroups.has(SQ.groupOf(items[i])));
     const specialGroup = specialIndex === undefined ? null : SQ.groupOf(items[specialIndex]);
     if (specialIndex !== undefined) plan[specialIndex] = 'special';
-    col.settings.push({ id: 'rules', values: { special_order_groups: specialGroup ? [specialGroup] : [] }, created_at: at(today, 1), updated_at: at(today, 1) });
+    col.settings.push({ id: 'rules', values: { special_order_groups: specialGroup ? [specialGroup] : [], min_margin: 0.15, utilisation: 0.7 }, created_at: at(today, 1), updated_at: at(today, 1) });
+    /* Rule history so the change list has something to show. */
+    [['min_margin', 'Lowest acceptable profit', 'กำไรขั้นต่ำที่ยอมรับได้', '12.0%', '15.0%', 20], ['utilisation', 'Share of hours that are billable', 'สัดส่วนเวลาที่ช่างทำงานได้เงินจริง', '80.0%', '70.0%', 12], ['safety_days', 'Stock kept against running out', 'สต็อกกันขาด', '5 days', '7 days', 5]]
+      .forEach(([key, en, th, from, to, daysAgo], i) => col.rule_changes.push({ id: 'RC-D' + String(i + 1).padStart(3, '0'), key, label_en: en, label_th: th, old: from, new: to, at: at(shift(today, -daysAgo), 10 + i), by: i === 1 ? 'หัวหน้าฝ่ายขาย' : 'ผู้บริหาร', created_at: at(shift(today, -daysAgo), 10), updated_at: at(shift(today, -daysAgo), 10) }));
 
     items.forEach((sku, i) => {
       const u = usage(sku), kind = plan[i] || 'healthy', lead = rules.lead_days_normal, safety = rules.safety_days * u;

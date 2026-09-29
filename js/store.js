@@ -31,9 +31,10 @@
     'purchase_orders',
     'status_events',
     'settings',
+    'rule_changes',
   ];
   const ID_PREFIX = {
-    quotes: 'QT', quote_lines: 'QL', orders: 'SO', purchase_orders: 'PO', status_events: 'EV',
+    quotes: 'QT', quote_lines: 'QL', orders: 'SO', purchase_orders: 'PO', status_events: 'EV', rule_changes: 'RC',
   };
 
   function emptySpace() {
