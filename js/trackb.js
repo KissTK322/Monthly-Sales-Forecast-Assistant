@@ -65,7 +65,7 @@
   /* SKUs that really sold, with revenue and quantity, most revenue first. */
   function soldSkus() {
     const data = C.data();
-    if (data.demo && !S().isDemo()) return [];
+    if (data.demo && !demoCatalog) return [];
     const agg = new Map();
     for (const s of salesRows()) {
       const a = agg.get(s.sku) || { sku: s.sku, revenue: 0, qty: 0 };
@@ -75,15 +75,35 @@
     return [...agg.values()].sort((a, b) => b.revenue - a.revenue || a.sku.localeCompare(b.sku));
   }
   /* Sales lines and the last date in the data (90-day windows end there). */
-  function salesRows() { return C.data().sales; }
-  function endDate() { return C.lastSaleDate(); }
+  /* In sample-data mode without imported sales, the made-up catalogue from
+     js/demo-data.js stands in for the sales lines and product names. */
+  let demoCatalog = null;
+  const demoProduct = (sku) => demoCatalog && demoCatalog.products.find((p) => p.sku === sku);
+  function salesRows() { return demoCatalog ? demoCatalog.sales : C.data().sales; }
+  function endDate() { return demoCatalog ? demoCatalog.end : C.lastSaleDate(); }
+  function knownSku(sku) { return demoCatalog ? !!demoProduct(sku) : !!C.bySku(sku); }
   function productLabel(sku) {
+    const d = demoProduct(sku);
+    if (d) return d.name;
     const p = C.bySku(sku);
     return p ? C.productName(p) : sku;
   }
   function productUnit(sku) {
+    const d = demoProduct(sku);
+    if (d) return d.unit;
     const p = C.bySku(sku);
     return p ? C.productUnit(p) : '';
+  }
+  function personName(id) {
+    const d = demoCatalog && (demoCatalog.people || []).find((p) => p.id === id);
+    return d ? d.name : C.personName(id);
+  }
+  function people() {
+    return demoCatalog ? demoCatalog.people || [] : C.activePeople().map((p) => ({ id: p.id, name: C.personName(p.id) }));
+  }
+  function customerNames() {
+    if (S().isDemo()) return [...new Set(S().list('orders').map((o) => o.customer).concat(S().list('quotes').map((q) => q.customer)))].sort();
+    return C.customerNames ? C.customerNames() : [];
   }
 
   /* A notice when there is nothing to work from, with the sample-data button. */
@@ -91,7 +111,52 @@
     return '<div class="tb-empty"><p>' + esc(message) + '</p>' + demoButton() + '</div>';
   }
   function demoButton() {
-    return '';
+    if (S().isDemo()) return '';
+    return '<button type="button" class="button secondary tb-demo-btn" data-tb="demo-enter">' + t('Show sample data', 'ข้อมูลตัวอย่าง') + '</button>';
+  }
+  /* A strip on every Track B page offering the sample data (not in sample mode). */
+  function demoOffer() {
+    if (S().isDemo()) return '';
+    return '<p class="tb-demo-offer">' + t('Want to see how this page looks with data?', 'อยากเห็นหน้านี้ตอนมีข้อมูล?') + ' ' + demoButton() + '</p>';
+  }
+  /* The bar at the very top, visible on every page while sample data is shown. */
+  function syncDemoBar() {
+    const on = S().isDemo();
+    document.documentElement.classList.toggle('tb-demo', on);
+    let bar = document.getElementById('tb-demo-bar');
+    if (!on) { bar?.remove(); return; }
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.id = 'tb-demo-bar'; bar.className = 'demo-bar'; bar.setAttribute('role', 'status');
+      document.body.prepend(bar);
+    }
+    bar.innerHTML = '<span><strong>' + t('Showing sample data', 'กำลังดูข้อมูลตัวอย่าง') + '</strong> · ' + t('your own records are untouched and come back when you leave', 'ข้อมูลจริงของคุณไม่ถูกแตะ และจะกลับมาเมื่อออก') + '</span><button type="button" class="button" data-tb="demo-exit">' + t('Leave sample data', 'ออกจากโหมดตัวอย่าง') + '</button>';
+  }
+  function resetUi() {
+    Object.assign(ui, { costSearch: '', costPage: 0, ordersSearch: '', openCard: '', newForm: '', quoteOpen: '', draft: null, convertQuote: '', todayOpen: '', poPrefill: null });
+  }
+  function enterDemo() {
+    const data = C.data(), imported = !data.demo && data.sales.length;
+    const catalog = imported ? {
+      products: [], sales: data.sales, end: C.lastSaleDate(), completeThrough: data.completeThrough,
+      /* The "unassigned" bucket is not a person: sample orders never go to it. */
+      people: C.activePeople().filter((p) => p.staffId !== 'UNASSIGNED').map((p) => ({ id: p.id, name: C.personName(p.id) })),
+      groups: C.demoGroups ? C.demoGroups() : [],
+    } : null;
+    let built;
+    try { built = root.DemoData.buildDemo({ today: todayIso(), SQ: SQ(), catalog }); }
+    catch (err) { return C.toast(t('Sample data could not be made: ', 'สร้างข้อมูลตัวอย่างไม่ได้: ') + err.message); }
+    demoCatalog = built.catalog;
+    resetUi();
+    S().enterDemo(built.collections);
+    C.render();
+    window.scrollTo(0, 0);
+  }
+  function exitDemo() {
+    S().exitDemo();
+    demoCatalog = null;
+    resetUi();
+    C.render();
   }
 
   /* ---------- page: cost & stock entry ---------- */
@@ -262,7 +327,7 @@
 
   /* Who is acting, for the timeline: the signed-in role or salesperson. */
   function actor() {
-    if (isSales()) return C.personName(C.state.identity);
+    if (isSales()) return personName(C.state.identity);
     return isManagement() ? t('Management', 'ผู้บริหาร') : t('Sales supervisor', 'หัวหน้าฝ่ายขาย');
   }
   function canEditTracker(kind) {
@@ -328,7 +393,7 @@
     const { u, text } = urgencyNote(o, today), open = ui.openCard === 'order:' + o.id, mayMove = canMoveOrder(o);
     return '<article class="tb-card tb-urgent-' + u + (open ? ' open' : '') + '" data-tb="card-toggle" data-kind="order" data-id="' + esc(o.id) + '" tabindex="0" aria-expanded="' + open + '">' +
       '<header class="tb-card-head"><strong>' + esc(o.id) + '</strong><span class="tb-card-who">' + esc(o.customer || '—') + '</span>' +
-      (o.owner ? '<small class="muted">' + esc(C.personName(o.owner)) + '</small>' : '') + '</header>' +
+      (o.owner ? '<small class="muted">' + esc(personName(o.owner)) + '</small>' : '') + '</header>' +
       (text ? '<p class="tb-urgency">' + esc(text) + '</p>' : '') +
       stepper('order', o.status) +
       '<div class="tb-badges">' + paymentBadge(o) + deliveryBadge(o) + (o.total !== null && o.total !== undefined && o.total !== '' ? '<span class="tb-badge">' + esc(C.money(Number(o.total))) + '</span>' : '') + '</div>' +
@@ -360,7 +425,7 @@
     return (blank ? '<option value="">' + esc(blank) + '</option>' : '') + Object.keys(map).map((k) => '<option value="' + k + '"' + (k === selected ? ' selected' : '') + '>' + esc(lbl(map, k)) + '</option>').join('');
   }
   function ownerOptions(selected) {
-    return '<option value="">' + esc(t('Not assigned', 'ยังไม่ระบุ')) + '</option>' + C.activePeople().map((p) => '<option value="' + esc(p.id) + '"' + (p.id === selected ? ' selected' : '') + '>' + esc(C.personName(p.id)) + '</option>').join('');
+    return '<option value="">' + esc(t('Not assigned', 'ยังไม่ระบุ')) + '</option>' + people().map((p) => '<option value="' + esc(p.id) + '"' + (p.id === selected ? ' selected' : '') + '>' + esc(p.name) + '</option>').join('');
   }
   function noteForm(kind, id, allowed) {
     if (!allowed) return '';
@@ -379,7 +444,7 @@
       '<button class="button" type="submit">' + t('Save changes', 'บันทึกการแก้ไข') + '</button></form>';
   }
   function newOrderForm() {
-    const names = C.customerNames ? C.customerNames() : [];
+    const names = customerNames();
     return C.panel(t('New order', 'สร้างออเดอร์ใหม่'), '<form class="tb-form" data-tb-form="order-new">' +
       '<label>' + t('Customer', 'ลูกค้า') + ' *<input name="customer" required list="tb-customers" autocomplete="off"></label><datalist id="tb-customers">' + names.map((n) => '<option value="' + esc(n) + '">').join('') + '</datalist>' +
       '<label>' + t('Delivery date', 'วันนัดส่ง') + ' *<input name="delivery_date" type="date" required value="' + esc(todayIso()) + '"></label>' +
@@ -536,7 +601,7 @@
     if (kind === 'po-new') {
       if (!canEditTracker('po')) return;
       const sku = v.sku.toUpperCase(), qty = Number(v.qty);
-      if (!C.bySku(sku)) return C.toast(t('Unknown SKU: ', 'ไม่พบรหัสสินค้า: ') + sku);
+      if (!knownSku(sku)) return C.toast(t('Unknown SKU: ', 'ไม่พบรหัสสินค้า: ') + sku);
       if (!(qty > 0)) return C.toast(t('Quantity must be more than 0.', 'จำนวนต้องมากกว่า 0'));
       const po = createPurchaseOrder(sku, qty, v.ordered_at || todayIso(), v.supplier);
       ui.newForm = ''; ui.poPrefill = null; ui.openCard = 'po:' + po.id;
@@ -700,7 +765,7 @@
 
   function quoteEditor(d, readOnly) {
     const seeCost = canSeeCost(), p = priceDraft(d);
-    const names = C.customerNames ? C.customerNames() : [];
+    const names = customerNames();
     const skus = soldSkus();
     const lineRows = p.lines.map((l, i) => {
       const c = lineComputed(l, seeCost);
@@ -767,7 +832,7 @@
     const rows = shown.map((x) => {
       const s = x.totals || {};
       const floorCell = s.passesFloor === null || s.passesFloor === undefined ? '<span class="pill warn">' + t('No cost', 'ไม่มีต้นทุน') + '</span>' : s.passesFloor ? '<span class="pill good">✓ ' + t('Passes', 'ผ่าน') + '</span>' : '<span class="pill bad">✗ ' + t('Below floor', 'ต่ำกว่า floor') + '</span>';
-      return '<tr><td><button type="button" class="row-action" data-tb="q-open" data-id="' + esc(x.id) + '">' + esc(x.id) + '</button><small>' + esc(nowLabel(x.created_at)) + '</small></td><td>' + esc(x.customer || '—') + '<small>' + esc(x.owner ? C.personName(x.owner) : '') + '</small></td><td>' + (s.totalPrice === null || s.totalPrice === undefined ? '—' : C.money(s.totalPrice)) + '</td>' +
+      return '<tr><td><button type="button" class="row-action" data-tb="q-open" data-id="' + esc(x.id) + '">' + esc(x.id) + '</button><small>' + esc(nowLabel(x.created_at)) + '</small></td><td>' + esc(x.customer || '—') + '<small>' + esc(x.owner ? personName(x.owner) : '') + '</small></td><td>' + (s.totalPrice === null || s.totalPrice === undefined ? '—' : C.money(s.totalPrice)) + '</td>' +
         (seeCost ? '<td>' + (s.margin === null || s.margin === undefined ? '—' : C.pct(s.margin)) + '</td>' : '') + '<td>' + floorCell + (s.linesOverCeiling ? ' <span class="pill bad">' + C.num(s.linesOverCeiling) + t(' over ceiling', ' เกินเพดาน') + '</span>' : '') + '</td><td>' + statusLabel(x) + '</td></tr>';
     });
     return head + toolbar + C.panel(t('Quotation history', 'ใบเสนอราคาย้อนหลัง'), C.table([t('Quotation', 'เลขที่'), t('Customer', 'ลูกค้า'), t('Total', 'ราคารวม')].concat(seeCost ? [t('Margin', 'Margin')] : [], [t('Floor / ceiling', 'Floor / เพดาน'), t('Status', 'สถานะ')]), rows));
@@ -838,8 +903,8 @@
     for (const id of ids) {
       const q = S().get('quotes', id);
       if (!q) continue;
-      for (const l of quoteLines(id)) rows.push([q.id, localDay(q.created_at), q.customer, q.owner ? C.personName(q.owner) : '', q.status, l.pos, l.sku, l.name, l.qty, l.unit, r2(l.unit_price), r2(l.line_price)].concat(seeCost ? [r2(l.unit_cost), r2(l.line_cost), r2(l.floor)] : [], [r2(l.ceiling), l.below_floor ? 'yes' : 'no', l.over_ceiling ? 'yes' : 'no']));
-      if (q.labour_hours) rows.push([q.id, localDay(q.created_at), q.customer, q.owner ? C.personName(q.owner) : '', q.status, 'labour', '', 'labour hours', q.labour_hours, 'h', r2(q.totals?.labourRate), r2(q.totals?.labourPrice)].concat(seeCost ? ['', '', ''] : [], ['', '', '']));
+      for (const l of quoteLines(id)) rows.push([q.id, localDay(q.created_at), q.customer, q.owner ? personName(q.owner) : '', q.status, l.pos, l.sku, l.name, l.qty, l.unit, r2(l.unit_price), r2(l.line_price)].concat(seeCost ? [r2(l.unit_cost), r2(l.line_cost), r2(l.floor)] : [], [r2(l.ceiling), l.below_floor ? 'yes' : 'no', l.over_ceiling ? 'yes' : 'no']));
+      if (q.labour_hours) rows.push([q.id, localDay(q.created_at), q.customer, q.owner ? personName(q.owner) : '', q.status, 'labour', '', 'labour hours', q.labour_hours, 'h', r2(q.totals?.labourRate), r2(q.totals?.labourPrice)].concat(seeCost ? ['', '', ''] : [], ['', '', '']));
     }
     return '﻿' + rows.map((r) => r.map(csvCell).join(',')).join('\r\n') + '\r\n';
   }
@@ -848,7 +913,7 @@
     const rows = [['quote', 'date', 'customer', 'salesperson', 'status', 'total'].concat(seeCost ? ['total_cost', 'floor', 'margin'] : [], ['passes_floor', 'lines_over_ceiling', 'order'])];
     for (const q of visibleQuotes()) {
       const s = q.totals || {};
-      rows.push([q.id, localDay(q.created_at), q.customer, q.owner ? C.personName(q.owner) : '', q.status, r2(s.totalPrice)].concat(seeCost ? [r2(s.totalCost), r2(s.floor), s.margin === null || s.margin === undefined ? '' : Math.round(s.margin * 10000) / 10000] : [], [s.passesFloor === null || s.passesFloor === undefined ? 'unknown' : s.passesFloor ? 'yes' : 'no', s.linesOverCeiling || 0, q.order_id || '']));
+      rows.push([q.id, localDay(q.created_at), q.customer, q.owner ? personName(q.owner) : '', q.status, r2(s.totalPrice)].concat(seeCost ? [r2(s.totalCost), r2(s.floor), s.margin === null || s.margin === undefined ? '' : Math.round(s.margin * 10000) / 10000] : [], [s.passesFloor === null || s.passesFloor === undefined ? 'unknown' : s.passesFloor ? 'yes' : 'no', s.linesOverCeiling || 0, q.order_id || '']));
     }
     return '﻿' + rows.map((r) => r.map(csvCell).join(',')).join('\r\n') + '\r\n';
   }
@@ -978,7 +1043,7 @@
     const box = document.getElementById('tb-q-sku'), qtyBox = document.getElementById('tb-q-qty');
     const sku = String(box?.value || '').trim().toUpperCase(), qty = Number(qtyBox?.value);
     if (!sku) return;
-    if (!C.bySku(sku)) return C.toast(t('Unknown SKU: ', 'ไม่พบรหัสสินค้า: ') + sku);
+    if (!knownSku(sku)) return C.toast(t('Unknown SKU: ', 'ไม่พบรหัสสินค้า: ') + sku);
     if (!(qty > 0)) return C.toast(t('Quantity must be more than 0.', 'จำนวนต้องมากกว่า 0'));
     const facts = lineFacts(sku), service = SQ().isService(sku);
     /* A service has no markup: its price starts at the median price it really
@@ -1101,6 +1166,8 @@
       if (action === 'orders-view') { ui.ordersView = b.dataset.view; C.render(); return; }
       if (action === 'new-open') { ui.newForm = b.dataset.kind; C.render(); requestAnimationFrame(() => document.querySelector('form[data-tb-form$="-new"] input')?.focus()); return; }
       if (action === 'new-close') { ui.newForm = ''; ui.poPrefill = null; C.render(); return; }
+      if (action === 'demo-enter') { enterDemo(); return; }
+      if (action === 'demo-exit') { exitDemo(); return; }
       if (action === 'today-open') { ui.todayOpen = ui.todayOpen === b.dataset.key ? '' : b.dataset.key; C.render(); return; }
       if (action === 'open-card') {
         const kind = b.dataset.kind;
@@ -1171,8 +1238,11 @@
       if (!C) return '';
       if (!(ROLE_TABS[role()] || []).includes(id)) return C.heading(t('Not available', 'ไม่มีสิทธิ์'), t('This page is not available for this role', 'บทบาทนี้เปิดหน้านี้ไม่ได้'), '');
       if (!S().loaded) return '<p class="note" aria-busy="true">' + t('Loading saved records…', 'กำลังโหลดข้อมูลที่บันทึกไว้…') + '</p>';
-      return VIEWS[id]();
+      return demoOffer() + VIEWS[id]();
     },
+    /* Called by app.js after every render, Track A pages included. */
+    afterRender() { if (C && S()) syncDemoBar(); },
+    isDemo: () => !!S() && S().isDemo(),
     applyStockFileRows,
     createPurchaseOrder,
     rules,

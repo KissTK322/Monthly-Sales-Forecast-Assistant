@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Role switch test</title>
+<style>
+  body{font:14px/1.5 system-ui,sans-serif;margin:16px;color:#1d2a36;background:#fff}
+  #app{width:1280px;height:820px;border:1px solid #ccc}
+  pre{white-space:pre-wrap;background:#f4f6f8;padding:12px;border-radius:6px;max-height:420px;overflow:auto}
+  .pass{color:#1e6b3a;font-weight:700}.fail{color:#a4262c;font-weight:700}
+</style>
+</head>
+<body>
+<!--
+  Browser test: switch roles back and forth (management, sales supervisor,
+  tech team) and click every tab, Track B included, in sample-data mode and
+  out of it. Fails on any script error, a tab that does not open its page,
+  a lost #controls element, or the tech page left on screen for another role.
+
+  Run: serve the repo root (e.g. python3 -m http.server 8123) and open
+  http://localhost:8123/tests/browser/role-switch.html. The result is shown
+  here and in window.__roleSwitchResult.
+
+  It uses test passwords and a small synthetic sales file (fake names). The
+  browser's localStorage for this site is backed up first and put back
+  afterwards, so existing passwords and settings are kept.
+-->
+<h1>Role switch test</h1>
+<p id="status">Running…</p>
+<pre id="log"></pre>
+<iframe id="app" title="app under test"></iframe>
+<script>
+(async () => {
+  const log = (m) => { document.getElementById('log').textContent += m + '\n'; };
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const frame = document.getElementById('app');
+  const backup = {};
+  for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); backup[k] = localStorage.getItem(k); }
+  const failures = [], errors = [];
+  const pw = 'role-test-' + Math.random().toString(36).slice(2, 10);
+  let checks = 0;
+  const check = (ok, what) => { checks++; if (!ok) { failures.push(what); log('FAIL ' + what); } };
+
+  /* Synthetic cash-sales report: 6 months, 3 salespeople, 3 product groups. */
+  function syntheticCsv() {
+    const lines = ['รายงานขายเงินสด เรียงตามวันที่'];
+    let n = 0;
+    for (let m = 3; m <= 8; m++) {
+      for (let d = 2; d <= 26; d += 4) {
+        n++;
+        const date = String(d).padStart(2, '0') + '/' + String(m).padStart(2, '0') + '/2569';
+        const staff = ['01', '03', '04'][n % 3], sku = ['01-101', '02-201', '10-301'][n % 3];
+        const qty = 10 + (n % 7), price = 50 + (n % 5) * 10, amount = (qty * price).toFixed(2);
+        lines.push(`"${date}","HS69${String(m).padStart(2, '0')}/${String(n).padStart(4, '0')}","C${String(n % 9).padStart(3, '0')}","ลูกค้าทดสอบ ${n % 9}","${staff}","1","","${amount}","0.00","${amount}","0.00","${amount}","0.00","0.00"`);
+        lines.push(`"","1","${sku} -  สินค้าทดสอบ ${sku}","${qty}.00","เมตร","${price}.00","","${amount}"`);
+      }
+    }
+    lines.push('>>>> จบรายงาน <<<<');
+    /* A BOM marks it as UTF-8: without one, the importer's Thai-text check
+       reads UTF-8 Thai as Windows-874 (real Express files are Windows-874). */
+    return '﻿' + lines.join('\r\n');
+  }
+
+  async function waitFor(fn, ms = 6000) {
+    const until = Date.now() + ms;
+    while (Date.now() < until) { try { const v = fn(); if (v) return v; } catch {} await wait(60); }
+    return null;
+  }
+
+  try {
+    // Start from no passwords (they are restored afterwards).
+    for (const k of Object.keys(backup)) if (/lock|password|auth|access/i.test(k)) localStorage.removeItem(k);
+    /* Refresh every script and stylesheet the app loads, so the browser's
+       HTTP cache can never mix an old file with a new one during the test. */
+    const page = await (await fetch('../../index.html', { cache: 'reload' })).text();
+    const assets = [...page.matchAll(/(?:src|href)="((?:js|css)\/[^"]+)"/g)].map((m) => '../../' + m[1]);
+    await Promise.all(assets.map((u) => fetch(u, { cache: 'reload' })));
+    for (const r of await navigator.serviceWorker?.getRegistrations?.() || []) await r.unregister();
+    frame.src = '../../index.html?test=' + Date.now();
+    await new Promise((r) => (frame.onload = r));
+    const w = frame.contentWindow, doc = () => frame.contentDocument;
+    w.addEventListener('error', (e) => errors.push(e.message + ' @' + (e.filename || '').split('/').pop() + ':' + e.lineno));
+    w.addEventListener('unhandledrejection', (e) => errors.push('rejection: ' + (e.reason && e.reason.message || e.reason)));
+    w.confirm = () => true;
+    const $ = (s) => doc().querySelector(s);
+
+    async function unlock() {
+      const form = await waitFor(() => $('dialog[open] form'));
+      if (!form) throw new Error('no password dialog');
+      for (const input of form.querySelectorAll('input[type=password],input[name=password],input[name=confirm]')) input.value = pw;
+      form.requestSubmit();
+      await waitFor(() => !$('dialog[open]'), 8000);
+      await wait(300);
+    }
+    async function switchTo(role) {
+      const b = await waitFor(() => $('[data-view-role="' + role + '"]'));
+      if (!b) throw new Error('no role button ' + role);
+      b.click();
+      await unlock();
+      log('— role: ' + role);
+    }
+    const tabIds = () => [...doc().querySelectorAll('#nav [data-tab]')].map((b) => b.dataset.tab);
+    async function clickEveryTab(role, label) {
+      const ids = tabIds();
+      check(ids.length > 0, label + ': nav has tabs');
+      for (const id of ids) {
+        const button = $('#nav [data-tab="' + id + '"]');
+        button.click();
+        const opened = await waitFor(() => $('#nav [aria-current="page"]')?.dataset.tab === id && !$('.m-skeleton') && $('#main .heading, #main h1'), 6000);
+        await wait(120);
+        check(!!opened, label + ': tab ' + id + ' opens');
+        check(!!$('#controls'), label + ': #controls still exists after ' + id);
+        if (role !== 'tech') check(!/ศูนย์รีเซ็ตรหัสผ่าน|Password reset centre/i.test($('#main h1')?.textContent || ''), label + ': ' + id + ' is not the tech page');
+      }
+      log(label + ': ' + ids.join(', '));
+    }
+
+    // 1. management: set password, import the synthetic file
+    const mgmt = await waitFor(() => [...doc().querySelectorAll('#welcome-screen button')].find((b) => /ผู้บริหาร|Management/.test(b.textContent)));
+    mgmt.click();
+    await unlock();
+    const input = await waitFor(() => { const d = $('#express-import-dropdown'); if (d) d.open = true; return $('#import-file'); });
+    const dt = new w.DataTransfer();
+    dt.items.add(new w.File([syntheticCsv()], 'cash-sales.csv', { type: 'text/csv' }));
+    input.files = dt.files;
+    input.dispatchEvent(new w.Event('change', { bubbles: true }));
+    check(!!(await waitFor(() => tabIds().includes('forecast'), 10000)), 'synthetic import loads');
+    await clickEveryTab('management', 'management');
+
+    // 2. back and forth through the roles
+    const route = ['supervisor', 'tech', 'management', 'tech', 'supervisor', 'management', 'supervisor', 'tech', 'management'];
+    for (const role of route) {
+      await switchTo(role);
+      await clickEveryTab(role, role);
+    }
+
+    // 3. sample-data mode, then the same switches again
+    $('#nav [data-tab="stock"]').click();
+    await waitFor(() => $('[data-tb="demo-enter"]'));
+    $('[data-tb="demo-enter"]').click();
+    check(!!(await waitFor(() => $('#tb-demo-bar'))), 'sample-data bar shows');
+    await clickEveryTab('management', 'management (sample data)');
+    for (const role of ['supervisor', 'tech', 'management']) {
+      await switchTo(role);
+      check(!!$('#tb-demo-bar'), role + ': sample-data bar still visible');
+      await clickEveryTab(role, role + ' (sample data)');
+    }
+    $('[data-tb="demo-exit"]')?.click();
+    check(!(await waitFor(() => $('#tb-demo-bar'), 400)), 'sample-data bar gone after leaving');
+  } catch (err) {
+    failures.push('stopped: ' + err.message);
+    log('STOPPED ' + err.message);
+  } finally {
+    localStorage.clear();
+    for (const [k, v] of Object.entries(backup)) localStorage.setItem(k, v);
+    /* The app in the frame registers its service worker, which would then
+       answer this test page's URL with the app on the next run. */
+    for (const r of await navigator.serviceWorker?.getRegistrations?.() || []) await r.unregister();
+  }
+  for (const e of errors) failures.push('script error: ' + e);
+  const ok = failures.length === 0;
+  window.__roleSwitchResult = { ok, checks, failures, errors };
+  const status = document.getElementById('status');
+  status.className = ok ? 'pass' : 'fail';
+  status.textContent = (ok ? 'PASS' : 'FAIL') + ' · ' + checks + ' checks · ' + failures.length + ' failures';
+})();
+</script>
+</body>
+</html>
