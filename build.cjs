@@ -99,6 +99,15 @@ function build() {
     return match.replace(src, 'data:' + type + ';base64,' + base64);
   });
 
+  /* 6. Inline the Chakra Petch fonts referenced by the CSS, so the single file
+        keeps the same typeface offline. */
+  html = html.replace(/url\('\.\.\/(assets\/fonts\/[^']+\.ttf)'\)/g, (match, src) => {
+    const file = path.join(ROOT, src);
+    if (!fs.existsSync(file)) return match;
+    if (!inlined.includes(src)) inlined.push(src);
+    return "url('data:font/ttf;base64," + fs.readFileSync(file).toString('base64') + "')";
+  });
+
   fs.mkdirSync(OUT_DIR, { recursive: true });
   fs.writeFileSync(OUT_FILE, html, 'utf8');
 

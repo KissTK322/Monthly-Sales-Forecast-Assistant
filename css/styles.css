@@ -284,7 +284,7 @@ html[data-theme=dark] .meter .meter-track{background:#20344a}
    all of it into a short fade.
    ========================================================================== */
 :root{
-  --font-sans:system-ui,-apple-system,"Segoe UI","Leelawadee UI","Sukhumvit Set","Noto Sans Thai","Noto Sans",Tahoma,sans-serif;
+  --font-sans:"Chakra Petch",system-ui,-apple-system,"Segoe UI","Leelawadee UI","Sukhumvit Set","Noto Sans Thai","Noto Sans",Tahoma,sans-serif;
   --radius-sm:8px;--radius-md:12px;--radius-lg:16px;--radius-pill:999px;
   --space-1:4px;--space-2:8px;--space-3:12px;--space-4:16px;--space-5:24px;
   --shadow-1:0 1px 2px rgb(22 38 56/.06),0 2px 8px rgb(22 38 56/.06);
@@ -483,7 +483,7 @@ details.m-closing>:not(summary){animation:m-drop-out var(--dur-fast) var(--ease-
 html[data-theme=dark] .export-menu>summary{color:#0e1722}
 .export-menu>summary::-webkit-details-marker{display:none}
 .export-menu>summary svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
-.export-popover{position:absolute;right:0;top:calc(100% + 8px);z-index:25;width:min(420px,88vw);padding:var(--space-3);background:var(--surface);border:1px solid var(--line);border-radius:var(--radius-md);box-shadow:var(--shadow-2)}
+.export-popover{position:absolute;right:0;top:calc(100% + 8px);z-index:25;width:min(420px,calc(100vw - 32px));padding:var(--space-3);background:var(--surface);border:1px solid var(--line);border-radius:var(--radius-md);box-shadow:var(--shadow-2)}
 .export-popover .export-choices{grid-template-columns:1fr}
 @media(prefers-reduced-motion:reduce){.export-choice,.export-choice:hover,.export-choice:active{transform:none}}
 
@@ -547,3 +547,7 @@ html[data-theme=dark]{--acc-track:#2a3d51;--acc-ok:#6fd08c;--acc-mid:#e2b85a;--a
 .import-guide li{display:flex;gap:var(--space-3);align-items:flex-start;font-size:14px;line-height:1.55}
 .import-step{flex:none;display:grid;place-items:center;width:24px;height:24px;border-radius:50%;background:var(--nav-indicator);color:#fff;font-size:12.5px;font-weight:700}
 html[data-theme=dark] .import-step{color:#0e1722}
+
+/* Export menu: when the button sits on the left (phones, iPhone landscape) the
+   popover opens from its left edge instead of running off-screen. */
+.export-popover.align-left{left:0;right:auto}

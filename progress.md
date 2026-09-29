@@ -8,6 +8,34 @@ PRD baseline: 1.3 | Updated: 2026-09-23
 - Blocking issues: 18 client questions are open (`prd.md` section 13). New: 9 invoice numbers with zero totals and no lines (see 2026-09-23 entry) need the client to confirm whether they are cancelled.
 - Next action: team tests the deployed site (v1.5.6); then part 3 design proposals. Client permission for the logo on a public page is still to be confirmed.
 
+## 2026-09-30 - Review round 8: Chakra Petch, iPhone export menu, dead tabs after the tech team
+
+Prepared by: Claude Code
+Reviewed by: Tonkla (pending)
+
+Status: implemented and checked locally; not committed. Version 1.5.7.
+
+Changes:
+
+- Bug: after switching from the tech team to management or supervisor, no tab worked.
+  - Cause: the dashboard moves the date filters (`#controls`) inside `<main>`. The tech page overwrote `<main>`, which deleted `#controls`, so the next dashboard render threw "Cannot set properties of null (setting 'hidden')" and left the tech page on screen.
+  - Fix: `renderTechShell` moves `#controls` back out first, as the dashboard already does.
+- iPhone: the export menu was anchored to the button's right edge and ran off the left of the screen when the button sits on the left. It now opens towards the side with room (`.align-left`) and is never wider than the screen minus 32 px.
+- Font: Chakra Petch is the first font everywhere (`--font-sans`), with the system Thai stack as fallback.
+  - The service worker precaches the four weights, and `build.cjs` embeds them in the single file.
+  - `assets/fonts/OFL.txt` holds the licence required to redistribute it.
+- Deviation from CLAUDE.md §5 (system fonts only, 0 KB): the team asked for Chakra Petch. Each weight is about 69 KB and loads only when used; three weights (400/600/700), about 206 KB, load on a normal page. The single-file build grows from 600 KB to 966 KB.
+
+Checks and exact PASS/FAIL results:
+
+- Unit tests 40/40 PASS.
+- Local site (python http.server) with the real files imported through the file input:
+  - Before the fix, the tech → management switch reproduced the error above.
+  - After the fix: tech → management (twice) and tech → supervisor; every tab opened its own page, 0 errors.
+  - Tech → salesperson went through the role screen, import and profile password to "My sales".
+- Export menu inside the screen: 390×844 (14–372 px), 844×390 (410–830 px) and desktop; 0 px page overflow.
+- `document.fonts`: Chakra Petch 400/600/700 loaded.
+
 ## 2026-09-23 - Public branding and deploy
 
 Prepared by: Claude Code
