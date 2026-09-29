@@ -67,13 +67,16 @@
     const data = C.data();
     if (data.demo && !S().isDemo()) return [];
     const agg = new Map();
-    for (const s of data.sales) {
+    for (const s of salesRows()) {
       const a = agg.get(s.sku) || { sku: s.sku, revenue: 0, qty: 0 };
       a.revenue += Number(s.amount) || 0; a.qty += Number(s.quantity) || 0;
       agg.set(s.sku, a);
     }
     return [...agg.values()].sort((a, b) => b.revenue - a.revenue || a.sku.localeCompare(b.sku));
   }
+  /* Sales lines and the last date in the data (90-day windows end there). */
+  function salesRows() { return C.data().sales; }
+  function endDate() { return C.lastSaleDate(); }
   function productLabel(sku) {
     const p = C.bySku(sku);
     return p ? C.productName(p) : sku;
@@ -546,6 +549,85 @@
     return po;
   }
 
+  /* ---------- page: stock (health / order today / push to sell) ---------- */
+
+  Object.assign(ui, { stockTab: 'health' });
+  const STATE_LABELS = { out: ['Out of stock', 'หมด'], low: ['Low', 'ใกล้หมด'], healthy: ['Healthy', 'ปกติ'] };
+
+  function coverLabel(cover) {
+    if (cover === null || cover === undefined) return '—';
+    if (cover === Infinity) return t('No sales in 90 days', 'ไม่มีขายใน 90 วัน');
+    return C.num(cover, cover < 10 ? 1 : 0) + ' ' + t('days', 'วัน');
+  }
+  function statePill(row) {
+    if (!row.state) return '';
+    const tone = row.state === 'out' ? 'bad' : row.state === 'low' ? 'warn' : 'good';
+    return '<span class="pill ' + tone + '">' + esc(lbl(STATE_LABELS, row.state)) + '</span>';
+  }
+
+  function stockRows() {
+    const r = rules(), sales = salesRows(), end = endDate(), pos = S().list('purchase_orders'), extras = extrasMap();
+    return soldSkus().filter((x) => !SQ().isService(x.sku)).map((x) => ({
+      ...SQ().stockRow({ sku: x.sku, extra: extras.get(x.sku), sales, purchaseOrders: pos, rules: r, endDate: end }),
+      revenue: x.revenue,
+    }));
+  }
+
+  function stockView() {
+    const head = C.heading(t('Stock', 'สต็อก'), t('What to reorder and what to push', 'อะไรต้องสั่ง อะไรควรเร่งขาย'),
+      t('Usage = quantity sold in the last 90 days of data ÷ 90. Reorder point = usage × lead days + safety stock. Services (groups 77/88/99) are not stock.', 'อัตราใช้ = จำนวนที่ขายใน 90 วันล่าสุดของข้อมูล ÷ 90 จุดสั่งซื้อ = อัตราใช้ × lead time + สต็อกกันขาด ค่าบริการ (กลุ่ม 77/88/99) ไม่นับเป็นสต็อก'));
+    const all = stockRows();
+    if (!all.length) return head + needsData(t('Import the Express sales files first: stock is worked out for SKUs that sold.', 'นำเข้าไฟล์ขายจาก Express ก่อน ระบบคำนวณสต็อกจาก SKU ที่เคยขาย'));
+    const seeCost = canSeeCost();
+    const withStock = all.filter((x) => x.stock !== null);
+    const health = [...withStock].sort(SQ().byRisk);
+    const order = withStock.filter((x) => x.orderToday).sort((a, b) => (a.cover ?? Infinity) - (b.cover ?? Infinity) || a.sku.localeCompare(b.sku));
+    const push = withStock.filter((x) => x.push).sort((a, b) => (b.sunkValue ?? -1) - (a.sunkValue ?? -1) || (b.cover === Infinity) - (a.cover === Infinity) || b.cover - a.cover);
+    const incomplete = all.filter((x) => x.missing.length);
+    const tabs = [['health', t('Stock health', 'สุขภาพสต็อก'), health.length], ['order', t('Order today', 'ต้องสั่งวันนี้'), order.length], ['push', t('Push to sell', 'ควรเร่งขาย'), push.length]];
+    const tabBar = '<div class="tb-seg tb-seg-wide" role="tablist" aria-label="' + esc(t('Stock views', 'มุมมองสต็อก')) + '">' + tabs.map(([id, label, n]) =>
+      '<button type="button" role="tab" data-tb="stock-tab" data-tab-id="' + id + '" aria-selected="' + (ui.stockTab === id) + '" aria-pressed="' + (ui.stockTab === id) + '">' + esc(label) + ' <span class="tb-count">' + C.num(n) + '</span></button>').join('') + '</div>';
+
+    const unit = (sku) => esc(productUnit(sku));
+    const skuCell = (x) => '<td class="tb-sku"><strong>' + esc(x.sku) + '</strong><small>' + esc(productLabel(x.sku)) + '</small>' + (x.special ? '<small class="pill">' + t('Made to order', 'สั่งตามออเดอร์') + '</small>' : '') + '</td>';
+    let body = '';
+    if (ui.stockTab === 'health') {
+      body = health.length ? C.table([t('Product', 'สินค้า'), t('State', 'สถานะ'), t('Stock', 'สต็อก'), t('Usage / day', 'ใช้ต่อวัน'), t('Days of cover', 'พอใช้อีก'), t('Reorder point', 'จุดสั่งซื้อ'), t('On its way', 'กำลังมา')],
+        health.map((x) => '<tr class="tb-row-' + (x.state || '') + '">' + skuCell(x) + '<td>' + statePill(x) + (x.push ? ' <span class="pill">' + t('Push', 'เร่งขาย') + '</span>' : '') + '</td><td>' + C.num(x.stock, 2) + ' ' + unit(x.sku) + '</td><td>' + C.num(x.usage, 2) + '</td><td>' + esc(coverLabel(x.cover)) + '</td><td>' + C.num(x.reorderPoint, 1) + '</td><td>' + (x.incoming ? C.num(x.incoming, 2) : '—') + '</td></tr>'))
+        : '<p class="empty">' + t('No SKU has a stock count yet.', 'ยังไม่มี SKU ที่มียอดนับสต็อก') + '</p>';
+    } else if (ui.stockTab === 'order') {
+      const mayOrder = isManagement() || isSupervisor();
+      body = order.length ? '<div class="tb-order-list">' + order.map((x) => '<article class="tb-order-item tb-urgent-' + (x.state === 'out' ? 'red' : 'orange') + '"><div><strong>' + esc(x.sku) + '</strong> ' + esc(productLabel(x.sku)) + '<p class="muted">' +
+        esc(t('Stock ', 'สต็อก ') + C.num(x.stock, 2) + ' ' + productUnit(x.sku) + ' · ' + t('lasts ', 'เหลือใช้ ') + coverLabel(x.cover) + ' · ' + t('lead ', 'lead ') + C.num(x.lead) + t(' days', ' วัน') + (x.incoming ? ' · ' + t('on its way ', 'กำลังมา ') + C.num(x.incoming, 2) : '')) + '</p></div>' +
+        '<div class="tb-order-qty"><span>' + t('Order', 'สั่ง') + '</span><strong>' + C.num(x.orderQty, 2) + '</strong><small>' + unit(x.sku) + (x.pack > 1 ? ' · ' + t('packs of ', 'แพ็กละ ') + C.num(x.pack, 2) : '') + '</small></div>' +
+        (mayOrder ? '<button type="button" class="button tb-next" data-tb="po-from-stock" data-sku="' + esc(x.sku) + '" data-qty="' + x.orderQty + '">' + t('Create purchase order', 'สร้างใบสั่งซื้อ') + '</button>' : '') + '</article>').join('') + '</div>'
+        : '<p class="empty">' + t('Nothing needs ordering today.', 'วันนี้ไม่มีสินค้าที่ต้องสั่ง') + '</p>';
+      body += '<p class="note">' + t('Order quantity = (review days + lead days) × usage − stock − on its way, rounded up to whole packs. Made-to-order groups (Rules page) are never listed.', 'จำนวนสั่ง = (รอบทบทวน + lead time) × อัตราใช้ − สต็อก − ของที่กำลังมา ปัดขึ้นตามขนาดแพ็ก กลุ่มที่สั่งตามออเดอร์ (ตั้งในหน้ากฎ) จะไม่ขึ้นในรายการ') + '</p>';
+    } else {
+      body = push.length ? C.table([t('Product', 'สินค้า'), t('Stock', 'สต็อก'), t('Days of cover', 'พอใช้อีก')].concat(seeCost ? [t('Unit cost', 'ต้นทุน/หน่วย'), t('Money tied up', 'มูลค่าที่จม')] : []),
+        push.map((x) => '<tr>' + skuCell(x) + '<td>' + C.num(x.stock, 2) + ' ' + unit(x.sku) + '</td><td>' + esc(coverLabel(x.cover)) + '</td>' +
+          (seeCost ? '<td>' + (x.cost === null ? '<span class="muted">' + t('No cost yet', 'ยังไม่มีต้นทุน') + '</span>' : C.money(x.cost)) + '</td><td>' + (x.sunkValue === null ? '<span class="muted">' + t('Unknown until a cost is entered', 'ยังไม่ทราบจนกว่าจะกรอกต้นทุน') + '</span>' : '<strong>' + C.money(x.sunkValue) + '</strong>') + '</td>' : '') + '</tr>'))
+        : '<p class="empty">' + t('No SKU has more than ', 'ไม่มี SKU ที่มีสต็อกเกิน ') + C.num(rules().push_days) + t(' days of stock.', ' วัน') + '</p>';
+      body += '<p class="note">' + t('Push to sell = more than ', 'ควรเร่งขาย = สต็อกพอใช้เกิน ') + C.num(rules().push_days) + t(' days of cover with stock on hand, largest money tied up first (cost × quantity).', ' วันและยังมีของ เรียงตามมูลค่าที่จม (ต้นทุน × จำนวน) มากก่อน') + '</p>';
+    }
+
+    const gaps = incomplete.length ? C.panel(t('Data not complete', 'ข้อมูลยังไม่ครบ') + ' (' + C.num(incomplete.length) + ')',
+      '<p class="note">' + t('These SKUs are missing a cost or a stock count, so they are left out where that number is needed. Nothing is guessed.', 'SKU เหล่านี้ยังไม่มีต้นทุนหรือยอดสต็อก จึงไม่ถูกนำไปคำนวณในส่วนที่ต้องใช้ตัวเลขนั้น ระบบไม่เดาตัวเลขให้') + '</p>' +
+      '<ul class="tb-gap-list">' + incomplete.slice(0, 12).map((x) => '<li><strong>' + esc(x.sku) + '</strong> ' + esc(productLabel(x.sku)) + ' — <span class="muted">' + esc(x.missing.map((m) => m === 'cost' ? t('no cost', 'ยังไม่มีต้นทุน') : t('no stock count', 'ยังไม่มียอดสต็อก')).join(', ')) + '</span></li>').join('') + '</ul>' +
+      (incomplete.length > 12 ? '<p class="note">' + t('and ', 'และอีก ') + C.num(incomplete.length - 12) + t(' more', ' รายการ') + '</p>' : '') +
+      ((isManagement() || isSupervisor()) ? '<button type="button" class="button" data-tb="goto" data-target="costs">' + t('Go to cost & stock entry', 'ไปกรอกต้นทุน/สต็อก') + ' →</button>' : '')) : '';
+
+    return head + tabBar + C.panel(tabs.find(([id]) => id === ui.stockTab)[1], body) + gaps;
+  }
+
+  /* Open another Track B page the way the nav does. */
+  function goTo(tab) {
+    if (!(ROLE_TABS[role()] || []).includes(tab)) return;
+    C.state.tab = tab;
+    C.render();
+    window.scrollTo(0, 0);
+  }
+
   /* ---------- events ---------- */
 
   function bind() {
@@ -618,6 +700,17 @@
       if (action === 'orders-view') { ui.ordersView = b.dataset.view; C.render(); return; }
       if (action === 'new-open') { ui.newForm = b.dataset.kind; C.render(); requestAnimationFrame(() => document.querySelector('form[data-tb-form$="-new"] input')?.focus()); return; }
       if (action === 'new-close') { ui.newForm = ''; ui.poPrefill = null; C.render(); return; }
+      if (action === 'stock-tab') { ui.stockTab = b.dataset.tabId; C.render(); return; }
+      if (action === 'goto') { goTo(b.dataset.target); return; }
+      if (action === 'po-from-stock') {
+        if (!(isManagement() || isSupervisor())) return;
+        const qty = Number(b.dataset.qty);
+        if (!(qty > 0)) return;
+        const po = createPurchaseOrder(b.dataset.sku, qty, todayIso(), '');
+        C.toast(t('Purchase order created: ', 'สร้างใบสั่งซื้อแล้ว: ') + po.id + ' · ' + b.dataset.sku + ' × ' + C.num(qty, 2));
+        C.render();
+        return;
+      }
       if (action === 'cost-page') {
         ui.costPage += Number(b.dataset.step);
         C.render();
@@ -629,8 +722,9 @@
 
   /* ---------- public ---------- */
 
-  const VIEWS = { orders: ordersView, costs: costsView };
+  const VIEWS = { orders: ordersView, stock: stockView, costs: costsView };
   enable('orders', ['management', 'supervisor', 'sales']);
+  enable('stock', ['management', 'supervisor']);
   enable('costs', ['management', 'supervisor']);
 
   const TrackB = {
