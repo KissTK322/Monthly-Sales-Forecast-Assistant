@@ -41,9 +41,11 @@
   const isSupervisor = () => role() === 'supervisor';
   const isSales = () => role() === 'sales';
 
-  function rules() { return SQ().withRules((S().get('settings', 'rules') || {}).values); }
-  /* Cost and margin figures: management always; supervisor and salespeople
-     only when the Rules page switch allows it (otherwise pass / fail only). */
+  /* The rules page was removed: the defaults in js/stockquote.js apply
+     (pending client confirmation). Saved settings, if any, are ignored. */
+  function rules() { return SQ().withRules({}); }
+  /* Cost and margin figures: management only (the default rule); the
+     supervisor and salespeople see pass / fail against the floor. */
   function canSeeCost() { return isManagement() || rules().sales_see_cost; }
   function canEditCost() { return isManagement(); }
   function canEditStock() { return isManagement() || isSupervisor(); }
@@ -232,7 +234,7 @@
       C.panel(t('Import a stock file', 'นำเข้าไฟล์สต็อก'), fileBlock) +
       C.panel(t('Cost and stock', 'ต้นทุนและสต็อก'),
         costCounter(list, extras) +
-        (seeCost ? '' : '<p class="note">' + t('Costs are hidden for this role (Rules page setting).', 'บทบาทนี้ไม่เห็นต้นทุน (ตั้งค่าในหน้ากฎ)') + '</p>') +
+        (seeCost ? '' : '<p class="note">' + t('Costs are shown to management only.', 'ต้นทุนแสดงเฉพาะผู้บริหาร') + '</p>') +
         '<label class="tb-search">' + t('Search SKU or name', 'ค้นหารหัสหรือชื่อสินค้า') + '<input id="tb-cost-search" type="search" value="' + esc(ui.costSearch) + '" autocomplete="off"></label>' +
         '<div class="table-wrap tb-grid-wrap"><table class="tb-grid"><thead><tr><th>' + t('Product', 'สินค้า') + '</th><th>' + t('Unit', 'หน่วย') + '</th>' +
         fields.map((f) => '<th>' + esc(t(f.en, f.th)) + '</th>').join('') + '</tr></thead><tbody>' +
@@ -597,7 +599,6 @@
       C.render();
       return;
     }
-    if (kind === 'rules') { saveRules(form); return; }
     if (kind === 'quote-to-order') { quoteToOrder(form.dataset.id, v); return; }
     if (kind === 'po-new') {
       if (!canEditTracker('po')) return;
@@ -652,11 +653,12 @@
   function stockView() {
     const head = C.heading(t('Stock', 'สต็อก'), t('What to reorder and what to push', 'อะไรต้องสั่ง อะไรควรเร่งขาย'),
       t('Usage = quantity sold in the last 90 days of data ÷ 90. Reorder point = usage × lead days + safety stock. Services (groups 77/88/99) are not stock.', 'อัตราใช้ = จำนวนที่ขายใน 90 วันล่าสุดของข้อมูล ÷ 90 จุดสั่งซื้อ = อัตราใช้ × lead time + สต็อกกันขาด ค่าบริการ (กลุ่ม 77/88/99) ไม่นับเป็นสต็อก'));
-    const extraTabs = [['data', t('Cost & stock entry', 'กรอกต้นทุน/สต็อก')], ['rules', t('Rules', 'กฎการคำนวณ')]];
+    const extraTabs = [['data', t('Cost & stock entry', 'กรอกต้นทุน/สต็อก')]];
     const all = stockRows();
-    if (ui.stockTab === 'data' || ui.stockTab === 'rules') {
+    if (ui.stockTab === 'rules') ui.stockTab = 'health';
+    if (ui.stockTab === 'data') {
       const counts = { health: all.filter((x) => x.stock !== null).length, order: all.filter((x) => x.orderToday).length, push: all.filter((x) => x.stock !== null && x.push).length };
-      return head + stockTabBar(counts, extraTabs) + (ui.stockTab === 'data' ? costsView(true) : rulesView(true));
+      return head + stockTabBar(counts, extraTabs) + costsView(true);
     }
     if (!all.length) return head + stockTabBar({ health: 0, order: 0, push: 0 }, extraTabs) + needsData(t('Import the Express sales files first: stock is worked out for SKUs that sold.', 'นำเข้าไฟล์ขายจาก Express ก่อน ระบบคำนวณสต็อกจาก SKU ที่เคยขาย'));
     const seeCost = canSeeCost();
@@ -682,7 +684,7 @@
         '<div class="tb-order-qty"><span>' + t('Order', 'สั่ง') + '</span><strong>' + C.num(x.orderQty, 2) + '</strong><small>' + unit(x.sku) + (x.pack > 1 ? ' · ' + t('packs of ', 'แพ็กละ ') + C.num(x.pack, 2) : '') + '</small></div>' +
         (mayOrder ? '<button type="button" class="button tb-next" data-tb="po-from-stock" data-sku="' + esc(x.sku) + '" data-qty="' + x.orderQty + '">' + t('Create purchase order', 'สร้างใบสั่งซื้อ') + '</button>' : '') + '</article>').join('') + '</div>'
         : '<p class="empty">' + t('Nothing needs ordering today.', 'วันนี้ไม่มีสินค้าที่ต้องสั่ง') + '</p>';
-      body += '<p class="note">' + t('Order quantity = (review days + lead days) × usage − stock − on its way, rounded up to whole packs. Made-to-order groups (Rules page) are never listed.', 'จำนวนสั่ง = (รอบทบทวน + lead time) × อัตราใช้ − สต็อก − ของที่กำลังมา ปัดขึ้นตามขนาดแพ็ก กลุ่มที่สั่งตามออเดอร์ (ตั้งในหน้ากฎ) จะไม่ขึ้นในรายการ') + '</p>';
+      body += '<p class="note">' + t('Order quantity = (review days + lead days) × usage − stock − on its way, rounded up to whole packs. Services (groups 77/88/99) are never listed.', 'จำนวนสั่ง = (รอบทบทวน + lead time) × อัตราใช้ − สต็อก − ของที่กำลังมา ปัดขึ้นตามขนาดแพ็ก ค่าบริการ (กลุ่ม 77/88/99) ไม่ขึ้นในรายการ') + '</p>';
     } else {
       body = push.length ? C.table([t('Product', 'สินค้า'), t('Stock', 'สต็อก'), t('Days of cover', 'พอใช้อีก')].concat(seeCost ? [t('Unit cost', 'ต้นทุน/หน่วย'), t('Money tied up', 'มูลค่าที่จม')] : []),
         push.map((x) => '<tr>' + skuCell(x) + '<td>' + C.num(x.stock, 2) + ' ' + unit(x.sku) + '</td><td>' + esc(coverLabel(x.cover)) + '</td>' +
@@ -715,7 +717,7 @@
 
   /* A draft carries everything priceQuote needs. A new draft uses today's
      rules; a saved quote is reopened with the rules stored on it, so its
-     figures never move when the Rules page changes later. */
+     figures never move if the defaults change in a later version. */
   function newDraft() {
     return { id: '', customer: '', owner: isSales() ? C.state.identity : '', labour_hours: 0, lines: [], rules: null };
   }
@@ -837,7 +839,7 @@
     const list = visibleQuotes().sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
     const q = ui.quoteSearch.trim().toLowerCase();
     const shown = q ? list.filter((x) => String(x.id).toLowerCase().includes(q) || String(x.customer || '').toLowerCase().includes(q)) : list;
-    const toolbar = '<div class="tb-toolbar">' + (canEditQuotes() ? '<button type="button" class="button" data-tb="q-new">+ ' + t('New quotation', 'สร้างใบเสนอราคา') + '</button>' : '') + (list.length ? quoteExportMenu(null) : '') + (isSales() ? '' : '<button type="button" class="button secondary" data-tb="open-rules">' + t('Pricing rules', 'กฎราคา (markup / margin)') + '</button>') + '</div>' +
+    const toolbar = '<div class="tb-toolbar">' + (canEditQuotes() ? '<button type="button" class="button" data-tb="q-new">+ ' + t('New quotation', 'สร้างใบเสนอราคา') + '</button>' : '') + (list.length ? quoteExportMenu(null) : '') + '</div>' +
       (list.length ? '<label class="tb-search">' + t('Search customer or QT number', 'ค้นหาชื่อลูกค้าหรือเลข QT') + '<input id="tb-quote-search" type="search" value="' + esc(ui.quoteSearch) + '" autocomplete="off"></label>' : '');
     if (!list.length) return head + toolbar + needsData(isSales() ? t('You have no quotations yet.', 'ยังไม่มีใบเสนอราคาของคุณ') : t('No quotations yet.', 'ยังไม่มีใบเสนอราคา'));
     const seeCost = canSeeCost();
@@ -909,26 +911,46 @@
   function localDay(iso) { const d = new Date(iso); return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString('en-CA'); }
   const r2 = (n) => (n === null || n === undefined || n === '' ? n : Math.round(Number(n) * 100) / 100);
   function csvCell(v) { const s = String(v ?? ''); return '"' + (/^[=+@\-\t\r]/.test(s) ? "'" : '') + s.replace(/"/g, '""') + '"'; }
+  /* CSV in the language on screen, laid out like the quotation itself:
+     who and when, one row per line with a plain "check" column, then the
+     totals. Money is rounded to satang. Costs only when the viewer may see them. */
+  const statusText = (q) => (q.status === 'accepted' ? t('Customer agreed', 'ลูกค้าตกลง') : t('Sent', 'เสนอแล้ว'));
+  const floorText = (v) => (v === null || v === undefined ? t('No cost yet', 'ยังไม่มีต้นทุน') : v ? t('Passes the floor', 'ผ่าน floor') : t('Below the floor', 'ต่ำกว่า floor'));
+  const pctText = (v) => (v === null || v === undefined ? '' : (Math.round(v * 1000) / 10) + '%');
+  function lineCheck(l) {
+    const out = [];
+    if (l.unit_cost === null || l.unit_cost === undefined) out.push(t('No cost', 'ไม่มีต้นทุน'));
+    if (l.below_floor) out.push(t('Below the floor', 'ต่ำกว่า floor'));
+    if (l.over_ceiling) out.push(t('Over the ceiling', 'เกินเพดานราคา'));
+    return out.length ? out.join(' / ') : t('OK', 'ผ่าน');
+  }
   function quoteCsv(ids) {
-    const seeCost = canSeeCost();
-    const head = ['quote', 'date', 'customer', 'salesperson', 'status', 'line', 'sku', 'name', 'qty', 'unit', 'unit_price', 'line_total'].concat(seeCost ? ['unit_cost', 'line_cost', 'floor'] : [], ['ceiling', 'below_floor', 'over_ceiling']);
-    const rows = [head];
+    const seeCost = canSeeCost(), rows = [];
     for (const id of ids) {
       const q = S().get('quotes', id);
       if (!q) continue;
-      for (const l of quoteLines(id)) rows.push([q.id, localDay(q.created_at), q.customer, q.owner ? personName(q.owner) : '', q.status, l.pos, l.sku, l.name, l.qty, l.unit, r2(l.unit_price), r2(l.line_price)].concat(seeCost ? [r2(l.unit_cost), r2(l.line_cost), r2(l.floor)] : [], [r2(l.ceiling), l.below_floor ? 'yes' : 'no', l.over_ceiling ? 'yes' : 'no']));
-      if (q.labour_hours) rows.push([q.id, localDay(q.created_at), q.customer, q.owner ? personName(q.owner) : '', q.status, 'labour', '', 'labour hours', q.labour_hours, 'h', r2(q.totals?.labourRate), r2(q.totals?.labourPrice)].concat(seeCost ? ['', '', ''] : [], ['', '', '']));
+      const tot = q.totals || {};
+      rows.push([t('Quotation', 'ใบเสนอราคา'), q.id], [t('Date', 'วันที่'), localDay(q.created_at)], [t('Customer', 'ลูกค้า'), q.customer], [t('Salesperson', 'พนักงานขาย'), q.owner ? personName(q.owner) : '—'], [t('Status', 'สถานะ'), statusText(q)], []);
+      rows.push([t('No.', 'ลำดับ'), t('SKU', 'รหัสสินค้า'), t('Item', 'รายการ'), t('Qty', 'จำนวน'), t('Unit', 'หน่วย'), t('Unit price (THB)', 'ราคา/หน่วย (บาท)'), t('Amount (THB)', 'รวม (บาท)')]
+        .concat(seeCost ? [t('Unit cost (THB)', 'ต้นทุน/หน่วย (บาท)'), t('Cost (THB)', 'ต้นทุนรวม (บาท)')] : [], [t('Check', 'ตรวจสอบ')]));
+      for (const l of quoteLines(id)) rows.push([l.pos, l.sku, l.name || productLabel(l.sku), l.qty, l.unit || productUnit(l.sku), r2(l.unit_price), r2(l.line_price)].concat(seeCost ? [r2(l.unit_cost), r2(l.line_cost)] : [], [lineCheck(l)]));
+      if (q.labour_hours) rows.push(['', '', t('Labour', 'ค่าแรง'), q.labour_hours, t('hours', 'ชั่วโมง'), r2(tot.labourRate), r2(tot.labourPrice)].concat(seeCost ? ['', ''] : [], ['']));
+      rows.push([], [t('Total price (THB)', 'ราคารวม (บาท)'), r2(tot.totalPrice)]);
+      if (seeCost) rows.push([t('Total cost (THB)', 'ต้นทุนรวม (บาท)'), r2(tot.totalCost)], [t('Floor (THB)', 'Floor (บาท)'), r2(tot.floor)], [t('Margin', 'Margin'), pctText(tot.margin)]);
+      rows.push([t('Result', 'ผลตรวจ'), floorText(tot.passesFloor) + (tot.linesOverCeiling ? ' · ' + tot.linesOverCeiling + t(' line(s) over the ceiling', ' บรรทัดเกินเพดาน') : '')]);
     }
-    return '﻿' + rows.map((r) => r.map(csvCell).join(',')).join('\r\n') + '\r\n';
+    return '\uFEFF' + rows.map((r) => r.map(csvCell).join(',')).join('\r\n') + '\r\n';
   }
   function quoteSummaryCsv() {
     const seeCost = canSeeCost();
-    const rows = [['quote', 'date', 'customer', 'salesperson', 'status', 'total'].concat(seeCost ? ['total_cost', 'floor', 'margin'] : [], ['passes_floor', 'lines_over_ceiling', 'order'])];
-    for (const q of visibleQuotes()) {
-      const s = q.totals || {};
-      rows.push([q.id, localDay(q.created_at), q.customer, q.owner ? personName(q.owner) : '', q.status, r2(s.totalPrice)].concat(seeCost ? [r2(s.totalCost), r2(s.floor), s.margin === null || s.margin === undefined ? '' : Math.round(s.margin * 10000) / 10000] : [], [s.passesFloor === null || s.passesFloor === undefined ? 'unknown' : s.passesFloor ? 'yes' : 'no', s.linesOverCeiling || 0, q.order_id || '']));
+    const rows = [[t('Quotation', 'เลขที่'), t('Date', 'วันที่'), t('Customer', 'ลูกค้า'), t('Salesperson', 'พนักงานขาย'), t('Status', 'สถานะ'), t('Total (THB)', 'ราคารวม (บาท)')]
+      .concat(seeCost ? [t('Cost (THB)', 'ต้นทุนรวม (บาท)'), t('Floor (THB)', 'Floor (บาท)'), t('Margin', 'Margin')] : [], [t('Floor check', 'ผลตรวจ floor'), t('Lines over ceiling', 'บรรทัดเกินเพดาน'), t('Order', 'ออเดอร์')])];
+    for (const q of visibleQuotes().sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))) {
+      const x = q.totals || {};
+      rows.push([q.id, localDay(q.created_at), q.customer, q.owner ? personName(q.owner) : '', statusText(q), r2(x.totalPrice)]
+        .concat(seeCost ? [r2(x.totalCost), r2(x.floor), pctText(x.margin)] : [], [floorText(x.passesFloor), x.linesOverCeiling || 0, q.order_id || '']));
     }
-    return '﻿' + rows.map((r) => r.map(csvCell).join(',')).join('\r\n') + '\r\n';
+    return '\uFEFF' + rows.map((r) => r.map(csvCell).join(',')).join('\r\n') + '\r\n';
   }
 
   /* ---------- page: today ---------- */
@@ -973,82 +995,6 @@
   }
   function listPanel(title, rows, footer) {
     return C.panel(title, rows.length ? '<ul class="tb-today-list">' + rows.map((cells) => '<li>' + cells.map((c) => '<span>' + c + '</span>').join('') + '</li>').join('') + '</ul>' + (footer || '') : '<p class="empty">' + t('Nothing here today.', 'วันนี้ไม่มีรายการ') + '</p>');
-  }
-
-  /* ---------- page: rules ---------- */
-
-  function rulesView(embedded) {
-    const r = rules(), editable = isManagement(), D = SQ().DEFAULT_RULES;
-    const groups = [...new Set(soldSkus().map((x) => SQ().groupOf(x.sku)))].filter((g) => !SQ().SERVICE_GROUPS.includes(g)).sort();
-    const dis = editable ? '' : ' disabled';
-    const numField = (name, label, value, def, opts = {}) => '<label>' + esc(label) + '<input name="' + name + '" type="number" inputmode="decimal" min="' + (opts.min ?? 0) + '"' + (opts.max !== undefined ? ' max="' + opts.max + '"' : '') + ' step="' + (opts.step || 'any') + '" value="' + esc(value) + '"' + dis + '><small class="muted">' + esc(t('Default ', 'ค่าเริ่มต้น ') + def) + '</small></label>';
-    const pct = (v) => Math.round(v * 10000) / 100;
-    const saved = S().get('settings', 'rules');
-    const head = embedded ? '<p class="note">' + (editable ? t('Every value here feeds the stock and quotation pages. Saved quotations keep the rules they were made with.', 'ทุกค่าที่นี่ใช้ในหน้าสต็อกและใบเสนอราคา ใบเสนอราคาที่บันทึกแล้วเก็บกฎ ณ วันที่ออกใบไว้') : t('Read only: only management can change these rules.', 'อ่านอย่างเดียว เฉพาะผู้บริหารแก้กฎได้')) + '</p>' : C.heading(t('Settings', 'ตั้งค่า'), t('Pricing and stock rules', 'กฎการคำนวณราคาและสต็อก'),
-      editable ? t('Every value here feeds the stock and quotation pages. Saved quotations keep the rules they were made with.', 'ทุกค่าที่นี่ใช้ในหน้าสต็อกและใบเสนอราคา ใบเสนอราคาที่บันทึกแล้วเก็บกฎ ณ วันที่ออกใบไว้')
-        : t('Read only: only management can change these rules.', 'อ่านอย่างเดียว เฉพาะผู้บริหารแก้กฎได้'));
-    const rate = SQ().labourRate({ techRate: r.tech_rate, overheadRate: r.overhead_rate, utilisation: r.utilisation });
-    return head + '<p class="callout">' + t('Defaults are the worked example and the reviewed prototype settings, pending client confirmation.', 'ค่าเริ่มต้นมาจากตัวอย่างที่คำนวณไว้และค่าจากต้นแบบที่ทบทวนแล้ว รอลูกค้ายืนยัน') +
-      (saved ? ' ' + t('Last saved ', 'บันทึกล่าสุด ') + esc(nowLabel(saved.updated_at)) : '') + '</p>' +
-      '<form data-tb-form="rules" class="tb-rules">' +
-      C.panel(t('Prices and margin', 'ราคาและ margin'), '<div class="tb-form">' +
-        numField('markup_default', t('Markup, all groups (× cost)', 'Markup ทุกกลุ่ม (× ต้นทุน)'), r.markup_default, D.markup_default, { step: '0.01', min: 0.01 }) +
-        numField('min_margin', t('Minimum margin (%)', 'Margin ขั้นต่ำ (%)'), pct(r.min_margin), pct(D.min_margin) + '%', { step: '0.1', max: 99 }) + '</div>' +
-        (groups.length ? '<h3 class="tb-sub">' + t('Markup by product group (blank = all groups)', 'Markup รายกลุ่มสินค้า (เว้นว่าง = ใช้ค่าทุกกลุ่ม)') + '</h3><div class="tb-form tb-form-dense">' +
-          groups.map((g) => '<label>' + esc(C.groupLabel(g)) + '<input name="markup_' + esc(g) + '" type="number" inputmode="decimal" min="0.01" step="0.01" value="' + esc(r.markup_by_group[g] ?? '') + '" placeholder="' + esc(r.markup_default) + '"' + dis + '></label>').join('') + '</div>' : '')) +
-      C.panel(t('Labour', 'ค่าแรง'), '<div class="tb-form">' +
-        numField('tech_rate', t('Technician pay (baht / hour)', 'ค่าช่าง (บาท/ชม.)'), r.tech_rate, D.tech_rate) +
-        numField('overhead_rate', t('Overhead (baht / hour)', 'Overhead (บาท/ชม.)'), r.overhead_rate, D.overhead_rate) +
-        numField('utilisation', t('Utilisation (%)', 'Utilisation (%)'), pct(r.utilisation), pct(D.utilisation) + '%', { step: '1', min: 1, max: 100 }) + '</div>' +
-        '<p class="note" id="tb-rate-preview">' + esc(t('Labour price per hour = (pay + overhead) ÷ utilisation = ', 'ค่าแรงต่อชั่วโมง = (ค่าช่าง + overhead) ÷ utilisation = ') + '(' + C.num(r.tech_rate, 2) + ' + ' + C.num(r.overhead_rate, 2) + ') ÷ ' + C.num(r.utilisation, 2) + ' = ' + C.money(rate)) + '</p>') +
-      C.panel(t('Stock', 'สต็อก'), '<div class="tb-form">' +
-        numField('safety_days', t('Safety stock (days of usage)', 'สต็อกกันขาด (จำนวนวันของอัตราใช้)'), r.safety_days, D.safety_days + t(' days', ' วัน')) +
-        numField('review_days', t('Review period (days)', 'รอบทบทวน (วัน)'), r.review_days, D.review_days + t(' days', ' วัน'), { step: '1' }) +
-        numField('push_days', t('Push to sell above (days of cover)', 'เกณฑ์เร่งขาย (วันที่สต็อกพอใช้)'), r.push_days, D.push_days + t(' days', ' วัน'), { step: '1' }) +
-        numField('lead_days_normal', t('Lead time, normal (days)', 'Lead time ปกติ (วัน)'), r.lead_days_normal, D.lead_days_normal + t(' days', ' วัน'), { step: '1', max: 365 }) +
-        numField('lead_days_special', t('Lead time, special order (days)', 'Lead time สั่งพิเศษ (วัน)'), r.lead_days_special, D.lead_days_special + t(' days', ' วัน'), { step: '1', max: 365 }) + '</div>' +
-        (groups.length ? '<h3 class="tb-sub">' + t('Groups made or bought to order (special lead time, never in "order today")', 'กลุ่มที่สั่งตามออเดอร์ (ใช้ lead time สั่งพิเศษ และไม่ขึ้นในรายการต้องสั่ง)') + '</h3><div class="tb-checks">' +
-          groups.map((g) => '<label class="tb-check"><input type="checkbox" name="special_' + esc(g) + '"' + (r.special_order_groups.includes(g) ? ' checked' : '') + dis + '> ' + esc(C.groupLabel(g)) + '</label>').join('') + '</div>' : '')) +
-      C.panel(t('Who sees costs', 'ใครเห็นต้นทุน'), '<label class="tb-switch"><input type="checkbox" name="sales_see_cost" role="switch"' + (r.sales_see_cost ? ' checked' : '') + dis + '><span>' + t('Sales team sees cost and margin', 'ฝ่ายขายเห็นต้นทุน') + '</span></label>' +
-        '<p class="note">' + t('Off: the supervisor and salespeople see pass / fail against the floor only, no cost or margin figures.', 'ปิด: หัวหน้าฝ่ายขายและพนักงานขายเห็นแค่ ผ่าน/ไม่ผ่าน floor ไม่เห็นตัวเลขต้นทุนและ margin') + '</p>') +
-      (editable ? '<div class="tb-toolbar tb-sticky-actions"><button class="button" type="submit">' + t('Save rules', 'บันทึกกฎ') + '</button><button class="button secondary" type="button" data-tb="rules-reset">' + t('Reset to defaults', 'คืนค่าเริ่มต้น') + '</button></div>' : '') +
-      '</form>';
-  }
-
-  function saveRules(form) {
-    if (!isManagement()) return;
-    const v = formValues(form), bad = [];
-    const n = (key, { min = 0, max = Infinity, integer = false, pct = false } = {}) => {
-      const x = Number(v[key]);
-      if (v[key] === '' || !Number.isFinite(x) || x < min || x > max || (integer && !Number.isInteger(x))) { bad.push(key); return null; }
-      return pct ? x / 100 : x;
-    };
-    const values = {
-      markup_default: n('markup_default', { min: 0.01 }),
-      min_margin: n('min_margin', { max: 99, pct: true }),
-      tech_rate: n('tech_rate'), overhead_rate: n('overhead_rate'),
-      utilisation: n('utilisation', { min: 1, max: 100, pct: true }),
-      safety_days: n('safety_days'), review_days: n('review_days', { integer: true }), push_days: n('push_days', { integer: true }),
-      lead_days_normal: n('lead_days_normal', { integer: true, max: 365 }), lead_days_special: n('lead_days_special', { integer: true, max: 365 }),
-      markup_by_group: {}, special_order_groups: [],
-      sales_see_cost: !!form.elements.sales_see_cost?.checked,
-    };
-    for (const el of form.elements) {
-      if (el.name && el.name.startsWith('markup_') && el.name !== 'markup_default' && el.value.trim() !== '') {
-        const x = Number(el.value);
-        if (!(x > 0)) bad.push(el.name); else values.markup_by_group[el.name.slice(7)] = x;
-      }
-      if (el.name && el.name.startsWith('special_') && el.checked) values.special_order_groups.push(el.name.slice(8));
-    }
-    form.querySelectorAll('[aria-invalid]').forEach((el) => el.removeAttribute('aria-invalid'));
-    if (bad.length) {
-      for (const name of bad) form.elements[name]?.setAttribute('aria-invalid', 'true');
-      form.elements[bad[0]]?.focus();
-      return C.toast(t('Check the highlighted values.', 'ตรวจค่าที่ขึ้นกรอบแดง'));
-    }
-    S().save('settings', { id: 'rules', values });
-    C.toast(t('Rules saved.', 'บันทึกกฎแล้ว'));
-    C.render();
   }
 
   function addQuoteLine() {
@@ -1189,14 +1135,6 @@
         return;
       }
       if (action === 'goto-stock-order') { ui.stockTab = 'order'; goTo('stock'); return; }
-      if (action === 'rules-reset') {
-        if (!isManagement()) return;
-        if (!root.confirm(t('Put every rule back to its default value?', 'คืนค่ากฎทั้งหมดเป็นค่าเริ่มต้นหรือไม่?'))) return;
-        S().remove('settings', 'rules');
-        C.toast(t('Rules reset to defaults.', 'คืนค่าเริ่มต้นแล้ว'));
-        C.render();
-        return;
-      }
       if (action === 'q-new') { if (!canEditQuotes()) return; ui.quoteOpen = 'new'; ui.draft = newDraft(); ui.convertQuote = ''; C.render(); window.scrollTo(0, 0); return; }
       if (action === 'q-open') { ui.quoteOpen = b.dataset.id; ui.draft = null; ui.convertQuote = ''; C.render(); window.scrollTo(0, 0); return; }
       if (action === 'q-close') { ui.quoteOpen = ''; ui.draft = null; ui.convertQuote = ''; C.render(); return; }
@@ -1214,7 +1152,6 @@
         return;
       }
       if (action === 'stock-tab') { ui.stockTab = b.dataset.tabId; if (C.state.tab !== 'stock') goTo('stock'); else C.render(); return; }
-      if (action === 'open-rules') { ui.stockTab = 'rules'; goTo('stock'); return; }
       if (action === 'goto') { goTo(b.dataset.target); return; }
       if (action === 'po-from-stock') {
         if (!(isManagement() || isSupervisor())) return;

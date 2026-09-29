@@ -461,7 +461,20 @@ const gradeWords={good:['Good','ดี'],fair:['Fair','พอใช้'],weak:['
    large as the average error in the backtest. */
 /* Likely range for a group forecast: the base divided by (1 + the largest and
    smallest signed error seen in its own backtest). See Predictions.signedErrorRange. */
-function forecastRange(fc){return Predictions.signedErrorRange(fc.value,fc.backtestResults)}
+/* One tested month gives one error, not a spread: no range is shown then
+   (it would read as "887 – 887"). The card says why instead. */
+function forecastRange(fc){const r=Predictions.signedErrorRange(fc.value,fc.backtestResults);return r.n<2?{...r,low:null,high:null,tooFewTests:r.n===1}:r}
+/* The tested months behind the range, so it can be checked by hand, and a
+   plain reason when the forecast sits outside its own range. */
+function rangeExplain(fc,range,unitLabel){
+ const errs=Predictions.signedErrors(fc.backtestResults);if(!errs.length)return '';
+ const list=errs.map(e=>esc(month(e.month))+' '+(e.error>0?'+':'')+pct(e.error)).join(' · ');
+ let why='';
+ if(range.tooFewTests)why=t('Only 1 tested month, so no range can be worked out yet.','ทดสอบได้แค่ 1 เดือน จึงยังคำนวณช่วงไม่ได้');
+ else if(range.low!==null&&fc.value>range.high)why=t('Every tested month this method forecast too high, so the actual is likely below the forecast.','ทุกเดือนที่ทดสอบ วิธีนี้คาดสูงไป ยอดจริงจึงน่าจะต่ำกว่าตัวเลขคาดการณ์');
+ else if(range.low!==null&&fc.value<range.low)why=t('Every tested month this method forecast too low, so the actual is likely above the forecast.','ทุกเดือนที่ทดสอบ วิธีนี้คาดต่ำไป ยอดจริงจึงน่าจะสูงกว่าตัวเลขคาดการณ์');
+ return '<p class="fc-range-why">'+(why?'<strong>'+esc(why)+'</strong> ':'')+t('Tested (forecast vs actual): ','ผลทดสอบ (คาด เทียบ จริง): ')+list+'</p>';
+}
 function rangeLabel(range,unitLabel){if(range.low===null)return '—';return range.noUpperBound?num(range.low,0)+' '+unitLabel+t(' or more (no upper bound: a tested month was forecast as 0)',' ขึ้นไป (ไม่มีขอบบน: มีเดือนทดสอบที่คาดไว้ 0)'):num(range.low,0)+' – '+num(range.high,0)+' '+unitLabel}
 function forecastCard(r,nextMonth,historyMonths){
  const fc=r.fc,unitLabel=r.unitForGroup,h=groupMonthlyHistory(r.groupLines,r.unitForGroup,historyMonths),verdict=accuracyVerdict(fc);
@@ -482,7 +495,7 @@ function forecastCard(r,nextMonth,historyMonths){
   '<p class="fc-caption">'+t('Forecast for ','คาดการณ์ ')+esc(month(nextMonth))+'</p><p class="fc-value"><strong>'+num(fc.value,1)+'</strong> '+esc(unitLabel)+'</p>'+
   (lowBase?'<p class="fc-change fc-flat">'+t('Last month (','เดือนล่าสุด (')+esc(month(lastMonth))+t(') sold unusually little: ',') ขายน้อยผิดปกติ: ')+num(lastValue,0)+' '+esc(unitLabel)+t(', so no % is shown',' จึงไม่แสดงเป็น %')+'</p>':'')+
   (change===null?'':'<p class="fc-change '+tone+'"><span aria-hidden="true">'+arrow+'</span> '+(change>0?'+':'')+pct(change)+' '+t('vs ','เทียบ ')+esc(month(lastMonth))+' <span class="fc-change-base">('+num(lastValue,0)+' '+esc(unitLabel)+')</span></p>')+
-  (low===null?'':'<p class="fc-range">'+t('Likely range ','ช่วงที่น่าจะเป็น ')+esc(rangeLabel(range,unitLabel))+'</p>')+
+  (low===null?'':'<p class="fc-range">'+t('Likely range ','ช่วงที่น่าจะเป็น ')+esc(rangeLabel(range,unitLabel))+'</p>')+rangeExplain(fc,range,unitLabel)+
   '<svg class="fc-spark" viewBox="0 0 '+W+' '+H+'" role="img" aria-label="'+esc(r.label+' · '+t('monthly history and forecast','ประวัติรายเดือนและคาดการณ์'))+'" preserveAspectRatio="none">'+bars+'</svg>'+
   '<div class="fc-spark-axis"><span>'+esc(month(h.months[0]))+'</span><span>'+esc(month(nextMonth))+'</span></div>'+
   (r.unitShare<0.995?'<p class="fc-unit-note">'+t('Counts ','นับเฉพาะหน่วย ')+esc(unitLabel)+t(' lines only: ',' : ')+pct(r.unitShare)+t(' of this group\'s sale lines',' ของรายการขายในกลุ่มนี้')+'</p>':'')+
