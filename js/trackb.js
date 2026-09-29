@@ -718,11 +718,11 @@
      rules; a saved quote is reopened with the rules stored on it, so its
      figures never move if the defaults change in a later version. */
   function newDraft() {
-    return { id: '', customer: '', owner: isSales() ? C.state.identity : '', labour_hours: 0, lines: [], rules: null };
+    return { id: '', customer: '', owner: isSales() ? C.state.identity : '', labour_hours: 0, lines: [], rules: null, dismissed: [] };
   }
   function draftFromQuote(q) {
     return {
-      id: q.id, customer: q.customer || '', owner: q.owner || '', labour_hours: q.labour_hours || 0, status: q.status,
+      id: q.id, customer: q.customer || '', owner: q.owner || '', labour_hours: q.labour_hours || 0, status: q.status, dismissed: [...(q.dismissed_suggestions || [])],
       lines: quoteLines(q.id).map((l) => ({ kind: l.kind, sku: l.sku, qty: l.qty, unit_price: l.unit_price_override ?? null, unit_cost: l.unit_cost, market_ref: l.market_ref, name: l.name, unit: l.unit })),
       /* Saved before 1.6.11 = no floor_basis in the snapshot = the old
          cost-plus floor. Never re-priced with the new formula silently. */
@@ -789,6 +789,29 @@
     return '<dl class="tb-totals">' + rowsHtml.map(([k, v]) => '<div><dt>' + esc(k) + '</dt><dd>' + v + '</dd></div>').join('') + '</dl>' + verdict + (seeCost ? '' : whyFloor(p, false)) + lineFloor + ceilingNote;
   }
 
+  /* ---------- "did you forget something?" ---------- */
+
+  /* Groups bought together, from the sales lines: built once per dataset
+     (the cache is keyed on the sales array), never on every render. */
+  let basketCache = null;
+  function basketModel() {
+    const sales = salesRows();
+    if (!basketCache || basketCache.sales !== sales || basketCache.length !== sales.length) {
+      basketCache = { sales, length: sales.length, value: root.Basket.buildPairs(sales, productUnit) };
+    }
+    return basketCache.value;
+  }
+  function suggestionsHtml(d) {
+    if (!root.Basket || !d.lines.length) return '';
+    const list = root.Basket.suggest(basketModel(), d.lines, { dismissed: d.dismissed || [], unitOf: productUnit });
+    if (!list.length) return '';
+    const g = (x) => C.groupLabel(x);
+    return '<section class="tb-suggest" aria-label="' + esc(t('Did you forget something?', 'ลืมอะไรหรือเปล่า?')) + '"><h3>' + t('Did you forget something?', 'ลืมอะไรหรือเปล่า?') + '</h3><ul>' + list.map((x) =>
+      '<li><p>' + esc(C.num(x.share * 100, 0) + t('% of bills with ', '% ของบิลที่มี ') + g(x.base) + t(' also have ', ' มี ') + g(x.pair) + t(' (', ' ด้วย (') + C.num(x.bothBills) + '/' + C.num(x.baseBills) + t(' bills)', ' บิล)') +
+        (x.ratio !== null ? t(', on average ', ' เฉลี่ย ') + C.num(x.ratio, x.ratio < 10 ? 1 : 0) + ' ' + x.pairUnit + t(' per ', ' ต่อ') + x.baseUnit : '') + ' — ' + t('add ', 'เพิ่ม ') + x.sku + ' ' + productLabel(x.sku) + ' ' + C.num(x.qty) + ' ' + productUnit(x.sku) + '?') + '</p>' +
+        '<div class="tb-suggest-actions"><button type="button" class="button" data-tb="sug-add" data-sku="' + esc(x.sku) + '" data-qty="' + x.qty + '">' + t('Add', 'เพิ่ม') + '</button><button type="button" class="button secondary" data-tb="sug-skip" data-group="' + esc(x.pair) + '">' + t('Not needed', 'ไม่ต้อง') + '</button></div></li>').join('') + '</ul></section>';
+  }
+
   function quoteEditor(d, readOnly) {
     const seeCost = canSeeCost(), p = priceDraft(d);
     const names = customerNames();
@@ -812,7 +835,7 @@
       '<label>' + t('Labour hours', 'ชั่วโมงแรงงาน') + '<input data-tb-q="labour_hours" type="number" min="0" step="0.25" inputmode="decimal" value="' + esc(d.labour_hours) + '"' + (readOnly ? ' disabled' : '') + '></label></div>';
     const ruleNote = '<p class="note">' + (d.rules ? t('Figures use the rules saved on this quote.', 'ตัวเลขใช้กฎที่บันทึกไว้กับใบนี้') : t('Figures use the current rules; they are stored on the quote when you save it.', 'ตัวเลขใช้กฎปัจจุบัน และจะถูกเก็บไว้กับใบเมื่อบันทึก')) + ' ' +
       (isLegacyFormula(d.rules) ? legacyBadge() + ' ' : '') + t('Minimum profit ', 'กำไรขั้นต่ำ ') + C.pct(draftRules(d).min_margin) + t(' of the selling price', ' ของราคาขาย') + ' · ' + t('ceiling = market price × 1.1', 'เพดาน = ราคาตลาด × 1.1') + '</p>';
-    return header + addRow +
+    return header + addRow + (readOnly ? '' : suggestionsHtml(d)) +
       '<div class="table-wrap tb-grid-wrap"><table class="tb-grid tb-qtable"><thead><tr>' + headers.map((h) => '<th>' + esc(h) + '</th>').join('') + '</tr></thead><tbody>' +
       (lineRows.length ? lineRows.join('') : '<tr><td colspan="' + headers.length + '" class="empty">' + t('No lines yet. Add a SKU above.', 'ยังไม่มีบรรทัด เพิ่ม SKU ด้านบน') + '</td></tr>') + '</tbody></table></div>' +
       '<div id="tb-quote-totals" class="tb-quote-totals">' + totalsHtml(p, seeCost) + '</div>' + ruleNote;
@@ -889,7 +912,7 @@
     const r = draftRules(d), p = priceDraft(d);
     const existing = d.id ? S().get('quotes', d.id) : null;
     const quote = S().save('quotes', {
-      ...(existing || {}), id: d.id || undefined, customer: d.customer.trim(), owner: d.owner || '', status: existing?.status || 'sent', labour_hours: d.labour_hours,
+      ...(existing || {}), id: d.id || undefined, customer: d.customer.trim(), owner: d.owner || '', status: existing?.status || 'sent', labour_hours: d.labour_hours, dismissed_suggestions: [...(d.dismissed || [])],
       rules_used: { ...p.rulesUsed, markup_by_group: { ...r.markup_by_group } },
       totals: { partsPrice: p.partsPrice, labourPrice: p.labourPrice, labourRate: p.labourRate, totalPrice: p.totalPrice, totalCost: p.totalCost, floor: p.floor, margin: p.margin, passesFloor: p.passesFloor, linesBelowFloor: p.linesBelowFloor, linesOverCeiling: p.linesOverCeiling },
     });
@@ -1290,10 +1313,10 @@
     ], null);
   }
 
-  function addQuoteLine() {
+  function addQuoteLine(given) {
     if (!ui.draft || !canEditQuotes()) return;
     const box = document.getElementById('tb-q-sku'), qtyBox = document.getElementById('tb-q-qty');
-    const sku = String(box?.value || '').trim().toUpperCase(), qty = Number(qtyBox?.value);
+    const sku = String(given ? given.sku : box?.value || '').trim().toUpperCase(), qty = Number(given ? given.qty : qtyBox?.value);
     if (!sku) return;
     if (!knownSku(sku)) return C.toast(t('Unknown SKU: ', 'ไม่พบรหัสสินค้า: ') + sku);
     if (!(qty > 0)) return C.toast(t('Quantity must be more than 0.', 'จำนวนต้องมากกว่า 0'));
@@ -1447,6 +1470,8 @@
       if (action === 'q-open') { ui.quoteOpen = b.dataset.id; ui.draft = null; ui.convertQuote = ''; C.render(); window.scrollTo(0, 0); return; }
       if (action === 'q-close') { ui.quoteOpen = ''; ui.draft = null; ui.convertQuote = ''; C.render(); return; }
       if (action === 'q-add') { addQuoteLine(); return; }
+      if (action === 'sug-add') { addQuoteLine({ sku: b.dataset.sku, qty: Number(b.dataset.qty) }); return; }
+      if (action === 'sug-skip') { if (!ui.draft) return; ui.draft.dismissed = [...(ui.draft.dismissed || []), b.dataset.group]; C.render(); return; }
       if (action === 'q-remove') { if (!ui.draft || !canEditQuotes()) return; ui.draft.lines.splice(Number(b.dataset.i), 1); C.render(); return; }
       if (action === 'q-save') { saveQuote(); return; }
       if (action === 'q-accept') { ui.convertQuote = b.dataset.id; C.render(); requestAnimationFrame(() => document.querySelector('form[data-tb-form="quote-to-order"] input')?.focus()); return; }

@@ -43,6 +43,9 @@
   ];
   const FAKE_SERVICES = [['77-901', 'ค่ารีดลอนตัวอย่าง', 'เมตร', 40, 6], ['99-901', 'ค่าขนส่งตัวอย่าง', 'เที่ยว', 1, 800]];
 
+  const BILL_CLUSTER = { '01': 'a', '10': 'a', '77': 'a', '02': 'b', '99': 'b', '03': 'c', '08': 'c', '13': 'd', '04': 'e' };
+  const sampleCustomers = () => Array.from({ length: 25 }, (_, i) => ({ id: 'DEMO-C-' + pad2(i + 1), name: 'ลูกค้าตัวอย่าง ' + pad2(i + 1) }));
+
   function fakeCatalog(today, random) {
     const end = shift(today, -1);
     const products = [], sales = [];
@@ -51,7 +54,12 @@
       for (let d = 1; d <= 150; d += 3) {
         const qty = round(perDay * 3 * (0.6 + random() * 0.8), unit === 'ตัว' ? 0 : 2);
         const unitPrice = price * (0.92 + random() * 0.16);
-        sales.push({ sku, date: shift(end, -(d - 1)), quantity: qty, amount: round(qty * unitPrice) });
+        /* Bills cluster groups bought together (roof sheets with screws, paint
+           with transport...), so "did you forget something?" has pairs; each
+           bill belongs to a sample customer. */
+        const cluster = BILL_CLUSTER[sku.split('-')[0]] || 'z';
+        const who = ((d + cluster.charCodeAt(0)) % 25) + 1;
+        sales.push({ sku, date: shift(end, -(d - 1)), quantity: qty, amount: round(qty * unitPrice), invoice: 'DB-' + d + '-' + cluster, customer: 'DEMO-C-' + pad2(who) });
       }
     }
     const people = [1, 2, 3].map((n) => ({ id: 'DEMO-S-' + n, name: 'พนักงานตัวอย่าง ' + n }));
@@ -60,7 +68,7 @@
       group: g, label: g + ' · กลุ่มตัวอย่าง', unit: g === '10' ? 'ตัว' : 'เมตร',
       actual: Object.fromEntries(months.map((m, j) => [m, round((g === '10' ? 9000 : 1400 + i * 300) * (0.9 + j * 0.07))])),
     }));
-    return { products, sales, people, end, groups, completeThrough: months[2] };
+    return { products, sales, people, end, groups, completeThrough: months[2], customers: sampleCustomers() };
   }
 
   /* ---------- dates ---------- */

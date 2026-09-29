@@ -787,3 +787,13 @@ html.tb-demo nav{top:var(--demo-bar-h,52px)}
 .tb-why-body ol{margin:6px 0;padding-left:18px;display:grid;gap:4px}
 .tb-qtable .tb-why-body{left:0;right:auto}
 @media(max-width:600px){.tb-rule-grid{grid-template-columns:1fr}.tb-why-body{position:fixed;left:16px;right:16px;top:auto;bottom:16px;width:auto}}
+
+/* --- Quotation: "did you forget something?" --- */
+.tb-suggest{margin:0 0 var(--space-3);padding:var(--space-3);border:1px solid var(--line);border-left:4px solid var(--status-warning);border-radius:var(--radius-md);background:var(--surface)}
+.tb-suggest h3{margin:0 0 var(--space-2);font-size:15px}
+.tb-suggest ul{list-style:none;margin:0;padding:0;display:grid;gap:var(--space-2)}
+.tb-suggest li{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:var(--space-2);padding:8px 0;border-top:1px solid var(--line)}
+.tb-suggest li:first-child{border-top:0}
+.tb-suggest p{margin:0;flex:1 1 320px;font-size:14px}
+.tb-suggest-actions{display:flex;gap:8px}
+.tb-suggest-actions .button{min-height:40px}

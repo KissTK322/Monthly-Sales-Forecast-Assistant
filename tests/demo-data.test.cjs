@@ -58,6 +58,11 @@ function checkCoverage(result, label) {
   const old = c.quotes.find((q) => q.sample === 'old-formula');
   assert.ok(old && !old.rules_used.floor_basis && old.totals.passesFloor === true && old.totals.margin < 0.15, label + ': old-formula quote (13.5% margin passed then)');
   assert.ok(c.rule_changes.length >= 3, label + ': rule change history');
+  if (result.catalog) {
+    const B = require('../js/basket.js');
+    const unit = new Map(result.catalog.products.map((p) => [p.sku, p.unit]));
+    assert.ok(B.reliable(B.buildPairs(result.catalog.sales, (s) => unit.get(s)).pairs).length >= 1, label + ': a reliable bought-together pair');
+  }
   // history and forecast log
   for (const o of c.orders) assert.ok(c.status_events.some((e) => e.entity_id === o.id), label + ': timeline for ' + o.id);
   const P = require('../js/predictions.js');
