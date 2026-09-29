@@ -531,6 +531,7 @@
       C.render();
       return;
     }
+    if (kind === 'quote-to-order') { quoteToOrder(form.dataset.id, v); return; }
     if (kind === 'po-new') {
       if (!canEditTracker('po')) return;
       const sku = v.sku.toUpperCase(), qty = Number(v.qty);
@@ -620,6 +621,253 @@
     return head + tabBar + C.panel(tabs.find(([id]) => id === ui.stockTab)[1], body) + gaps;
   }
 
+  /* ---------- page: quotations ---------- */
+
+  Object.assign(ui, { quoteOpen: '', draft: null, quoteSearch: '', convertQuote: '' });
+
+  function canEditQuotes() { return isManagement() || isSupervisor(); }
+  function visibleQuotes() {
+    const all = S().list('quotes');
+    return isSales() ? all.filter((q) => q.owner === C.state.identity) : all;
+  }
+  function quoteLines(quoteId) {
+    return S().list('quote_lines', (l) => l.quote_id === quoteId).sort((a, b) => (a.pos || 0) - (b.pos || 0));
+  }
+
+  /* A draft carries everything priceQuote needs. A new draft uses today's
+     rules; a saved quote is reopened with the rules stored on it, so its
+     figures never move when the Rules page changes later. */
+  function newDraft() {
+    return { id: '', customer: '', owner: isSales() ? C.state.identity : '', labour_hours: 0, lines: [], rules: null };
+  }
+  function draftFromQuote(q) {
+    return {
+      id: q.id, customer: q.customer || '', owner: q.owner || '', labour_hours: q.labour_hours || 0, status: q.status,
+      lines: quoteLines(q.id).map((l) => ({ kind: l.kind, sku: l.sku, qty: l.qty, unit_price: l.unit_price_override ?? null, unit_cost: l.unit_cost, market_ref: l.market_ref, name: l.name, unit: l.unit })),
+      rules: q.rules_used || null,
+    };
+  }
+  function draftRules(d) { return d.rules ? SQ().withRules(d.rules) : rules(); }
+  function priceDraft(d) {
+    return SQ().priceQuote({ lines: d.lines.map((l) => ({ ...l })), labourHours: d.labour_hours, rules: draftRules(d) });
+  }
+  /* Current cost and market reference for a SKU (used when a line is added). */
+  function lineFacts(sku) {
+    const e = extraFor(sku) || {};
+    return {
+      unit_cost: e.unit_cost === null || e.unit_cost === undefined || e.unit_cost === '' ? null : Number(e.unit_cost),
+      market_ref: SQ().marketRef(salesRows(), sku, endDate()),
+      name: productLabel(sku), unit: productUnit(sku),
+    };
+  }
+
+  function warnText(l, seeCost) {
+    const w = [];
+    if (l.missingCost) w.push(t('No cost yet: floor and margin cannot be worked out', 'ยังไม่มีต้นทุน คำนวณ floor และ margin ไม่ได้'));
+    if (l.missingPrice) w.push(t('No price: enter a unit price', 'ยังไม่มีราคา กรุณาใส่ราคาต่อหน่วย'));
+    if (l.belowFloor) w.push(seeCost ? t('Below floor ', 'ต่ำกว่า floor ') + C.money(l.floor) : t('Below floor', 'ต่ำกว่า floor'));
+    if (l.overCeiling) w.push(t('Over ceiling ', 'เกินเพดาน ') + C.money(l.ceiling) + t(' a unit (market ', ' ต่อหน่วย (ราคาตลาด ') + C.money(l.market_ref) + ' × 1.1)');
+    if (l.noReference) w.push(t('No reference price', 'ไม่มีราคาอ้างอิง'));
+    return w;
+  }
+  function lineComputed(l, seeCost) {
+    const warn = warnText(l, seeCost);
+    return {
+      total: l.line_price === null ? '—' : C.money(l.line_price),
+      margin: !seeCost ? '' : l.margin === null ? '—' : C.pct(l.margin),
+      warn: warn.length ? '<ul class="tb-warn">' + warn.map((w) => '<li>' + esc(w) + '</li>').join('') + '</ul>' : '<span class="tb-ok">✓ ' + t('OK', 'ผ่าน') + '</span>',
+      tone: l.belowFloor || l.overCeiling ? 'bad' : l.missingCost || l.missingPrice ? 'warn' : '',
+    };
+  }
+  function totalsHtml(p, seeCost) {
+    const rowsHtml = [
+      [t('Parts and services', 'ค่าสินค้าและบริการ'), p.partsPrice === null ? '—' : C.money(p.partsPrice)],
+      [t('Labour', 'ค่าแรง') + ' (' + C.num(p.labourHours, 2) + t(' h × ', ' ชม. × ') + C.money(p.labourRate) + ')', C.money(p.labourPrice)],
+      [t('Quote total', 'ราคารวม'), p.totalPrice === null ? '—' : '<strong>' + C.money(p.totalPrice) + '</strong>'],
+    ];
+    if (seeCost) rowsHtml.push(
+      [t('Total cost', 'ต้นทุนรวม'), p.totalCost === null ? t('Unknown: a line has no cost', 'ยังไม่ทราบ มีบรรทัดที่ไม่มีต้นทุน') : C.money(p.totalCost)],
+      [t('Floor (cost × (1 + minimum margin))', 'Floor (ต้นทุน × (1 + margin ขั้นต่ำ))'), p.floor === null ? '—' : C.money(p.floor)],
+      [t('Margin', 'Margin'), p.margin === null ? '—' : C.pct(p.margin)]);
+    const verdict = p.passesFloor === null
+      ? '<p class="tb-verdict warn">' + esc(p.missingCost ? t('No cost yet: margin and floor cannot be checked', 'ยังไม่มีต้นทุน คำนวณ margin และ floor ไม่ได้') : t('Add a price to every line', 'ใส่ราคาให้ครบทุกบรรทัด')) + '</p>'
+      : p.passesFloor ? '<p class="tb-verdict good">✓ ' + t('Passes the floor', 'ผ่าน floor') + '</p>' : '<p class="tb-verdict bad">✗ ' + t('Below the floor', 'ต่ำกว่า floor') + '</p>';
+    const ceilingNote = p.linesOverCeiling ? '<p class="tb-verdict bad">' + C.num(p.linesOverCeiling) + t(' line(s) over the ceiling', ' บรรทัดเกินเพดานราคา') + '</p>' : '';
+    const lineFloor = p.linesBelowFloor ? '<p class="tb-verdict bad">' + C.num(p.linesBelowFloor) + t(' line(s) below their floor', ' บรรทัดต่ำกว่า floor ของบรรทัด') + '</p>' : '';
+    return '<dl class="tb-totals">' + rowsHtml.map(([k, v]) => '<div><dt>' + esc(k) + '</dt><dd>' + v + '</dd></div>').join('') + '</dl>' + verdict + lineFloor + ceilingNote;
+  }
+
+  function quoteEditor(d, readOnly) {
+    const seeCost = canSeeCost(), p = priceDraft(d);
+    const names = C.customerNames ? C.customerNames() : [];
+    const skus = soldSkus();
+    const lineRows = p.lines.map((l, i) => {
+      const c = lineComputed(l, seeCost);
+      return '<tr class="tb-qline' + (c.tone ? ' tb-qline-' + c.tone : '') + '"><td class="tb-sku"><strong>' + esc(l.sku) + '</strong><small>' + esc(d.lines[i].name || productLabel(l.sku)) + '</small>' + (l.kind === 'service' ? '<small class="pill">' + t('Service', 'ค่าบริการ') + '</small>' : '') + '</td>' +
+        '<td><input class="tb-input" data-tb-q="qty" data-i="' + i + '" type="number" min="0" step="any" inputmode="decimal" value="' + esc(l.qty) + '"' + (readOnly ? ' disabled' : '') + ' aria-label="' + esc(t('Quantity', 'จำนวน') + ' ' + l.sku) + '"><small class="muted">' + esc(d.lines[i].unit || productUnit(l.sku)) + '</small></td>' +
+        '<td><input class="tb-input" data-tb-q="unit_price" data-i="' + i + '" type="number" min="0" step="0.01" inputmode="decimal" value="' + esc(d.lines[i].unit_price ?? '') + '" placeholder="' + esc(l.suggested_price === null ? '' : C.round2(l.suggested_price)) + '"' + (readOnly ? ' disabled' : '') + ' aria-label="' + esc(t('Unit price', 'ราคาต่อหน่วย') + ' ' + l.sku) + '">' +
+        (l.suggested_price !== null && seeCost ? '<small class="muted">' + esc(t('Suggested ', 'ราคาแนะนำ ') + C.money(l.suggested_price) + ' (' + t('cost ', 'ต้นทุน ') + C.money(l.unit_cost) + ' × ' + C.num(l.markup, 2) + ')') + '</small>' : '') + '</td>' +
+        (seeCost ? '<td>' + (l.unit_cost === null ? '<span class="muted">' + t('No cost', 'ยังไม่มีต้นทุน') + '</span>' : C.money(l.unit_cost)) + '</td>' : '') +
+        '<td id="tb-ql-total-' + i + '">' + c.total + '</td>' + (seeCost ? '<td id="tb-ql-margin-' + i + '">' + c.margin + '</td>' : '') +
+        '<td id="tb-ql-warn-' + i + '">' + c.warn + '</td>' +
+        (readOnly ? '' : '<td><button type="button" class="button secondary tb-icon" data-tb="q-remove" data-i="' + i + '" aria-label="' + esc(t('Remove line ', 'ลบบรรทัด ') + l.sku) + '">✕</button></td>') + '</tr>';
+    });
+    const headers = [t('Product', 'สินค้า'), t('Qty', 'จำนวน'), t('Unit price', 'ราคา/หน่วย')].concat(seeCost ? [t('Unit cost', 'ต้นทุน/หน่วย')] : [], [t('Line total', 'รวมบรรทัด')], seeCost ? [t('Margin', 'Margin')] : [], [t('Checks', 'ตรวจสอบ')], readOnly ? [] : ['']);
+    const addRow = readOnly ? '' : '<div class="tb-qadd"><label>' + t('Add SKU or service (77/88/99)', 'เพิ่มสินค้าหรือค่าบริการ (77/88/99)') + '<input id="tb-q-sku" list="tb-q-skus" autocomplete="off" placeholder="' + esc(t('Type code or name', 'พิมพ์รหัสหรือชื่อ')) + '"></label><datalist id="tb-q-skus">' + skus.map((x) => '<option value="' + esc(x.sku) + '">' + esc(productLabel(x.sku)) + '</option>').join('') + '</datalist>' +
+      '<label>' + t('Qty', 'จำนวน') + '<input id="tb-q-qty" type="number" min="0" step="any" inputmode="decimal" value="1"></label><button type="button" class="button" data-tb="q-add">+ ' + t('Add line', 'เพิ่มบรรทัด') + '</button></div>';
+    const header = '<div class="tb-form tb-qhead"><label>' + t('Customer', 'ลูกค้า') + ' *<input data-tb-q="customer" list="tb-customers-q" value="' + esc(d.customer) + '"' + (readOnly ? ' disabled' : '') + ' autocomplete="off"></label><datalist id="tb-customers-q">' + names.map((n) => '<option value="' + esc(n) + '">').join('') + '</datalist>' +
+      '<label>' + t('Salesperson', 'พนักงานขาย') + '<select data-tb-q="owner"' + (readOnly || isSales() ? ' disabled' : '') + '>' + ownerOptions(d.owner) + '</select></label>' +
+      '<label>' + t('Labour hours', 'ชั่วโมงแรงงาน') + '<input data-tb-q="labour_hours" type="number" min="0" step="0.25" inputmode="decimal" value="' + esc(d.labour_hours) + '"' + (readOnly ? ' disabled' : '') + '></label></div>';
+    const ruleNote = '<p class="note">' + (d.rules ? t('Figures use the rules saved on this quote.', 'ตัวเลขใช้กฎที่บันทึกไว้กับใบนี้') : t('Figures use the current rules; they are stored on the quote when you save it.', 'ตัวเลขใช้กฎปัจจุบัน และจะถูกเก็บไว้กับใบเมื่อบันทึก')) + ' ' +
+      t('Minimum margin ', 'margin ขั้นต่ำ ') + C.pct(draftRules(d).min_margin) + ' · ' + t('ceiling = market price × 1.1', 'เพดาน = ราคาตลาด × 1.1') + '</p>';
+    return header + addRow +
+      '<div class="table-wrap tb-grid-wrap"><table class="tb-grid tb-qtable"><thead><tr>' + headers.map((h) => '<th>' + esc(h) + '</th>').join('') + '</tr></thead><tbody>' +
+      (lineRows.length ? lineRows.join('') : '<tr><td colspan="' + headers.length + '" class="empty">' + t('No lines yet. Add a SKU above.', 'ยังไม่มีบรรทัด เพิ่ม SKU ด้านบน') + '</td></tr>') + '</tbody></table></div>' +
+      '<div id="tb-quote-totals" class="tb-quote-totals">' + totalsHtml(p, seeCost) + '</div>' + ruleNote;
+  }
+
+  function quoteExportMenu(q) {
+    return '<details class="export-menu tb-no-print"><summary><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 19h14"/></svg>' + t('Export', 'ส่งออก') + '</summary><div class="export-popover"><div class="export-choices">' +
+      (q ? '<button type="button" class="export-choice" data-tb="q-csv" data-id="' + esc(q.id) + '"><strong>CSV · ' + esc(q.id) + '</strong><span>' + t('This quotation, line by line', 'ใบนี้ แยกรายบรรทัด') + '</span></button>' : '') +
+      '<button type="button" class="export-choice" data-tb="q-csv-all"><strong>CSV · ' + t('All quotations', 'ใบเสนอราคาทั้งหมด') + '</strong><span>' + t('One row per quotation', 'หนึ่งแถวต่อหนึ่งใบ') + '</span></button>' +
+      (q ? '<button type="button" class="export-choice" data-tb="q-print"><strong>' + t('Print A4', 'พิมพ์ A4') + '</strong><span>' + t('Or save as PDF from the print dialog', 'หรือบันทึกเป็น PDF จากหน้าต่างพิมพ์') + '</span></button>' : '') +
+      '</div></div></details>';
+  }
+
+  function quotesView() {
+    const head = C.heading(t('Quotations', 'ใบเสนอราคา'), ui.quoteOpen ? (ui.quoteOpen === 'new' ? t('New quotation', 'ใบเสนอราคาใหม่') : ui.quoteOpen) : t('Price with cost, floor and ceiling', 'ตั้งราคาพร้อมต้นทุน floor และเพดาน'),
+      isSales() ? t('Your own quotations.', 'ใบเสนอราคาของคุณเอง') : t('Totals, cost and margin update as you type. Saved quotations keep the prices, costs and rules used on the day.', 'ยอดรวม ต้นทุน และ margin อัปเดตทันทีที่พิมพ์ ใบที่บันทึกแล้วเก็บราคา ต้นทุน และกฎ ณ วันที่ออกใบ'));
+    if (ui.quoteOpen) {
+      const saved = ui.quoteOpen !== 'new' ? S().get('quotes', ui.quoteOpen) : null;
+      if (ui.quoteOpen !== 'new' && !saved) { ui.quoteOpen = ''; ui.draft = null; return quotesView(); }
+      if (saved && isSales() && saved.owner !== C.state.identity) { ui.quoteOpen = ''; return quotesView(); }
+      if (!ui.draft) ui.draft = saved ? draftFromQuote(saved) : newDraft();
+      const readOnly = !canEditQuotes() || (saved && saved.status === 'accepted');
+      const actions = '<div class="tb-toolbar tb-no-print"><button type="button" class="button secondary" data-tb="q-close">← ' + t('All quotations', 'ใบเสนอราคาทั้งหมด') + '</button>' +
+        (readOnly ? '' : '<button type="button" class="button" data-tb="q-save">' + t('Save quotation', 'บันทึกใบเสนอราคา') + '</button>') +
+        (saved && saved.status !== 'accepted' && canEditQuotes() ? '<button type="button" class="button tb-accept" data-tb="q-accept" data-id="' + esc(saved.id) + '">' + t('Customer agreed → create order', 'ลูกค้าตกลง → สร้างออเดอร์') + '</button>' : '') +
+        (saved && saved.order_id ? '<span class="pill good">' + t('Order ', 'ออเดอร์ ') + esc(saved.order_id) + '</span>' : '') +
+        quoteExportMenu(saved) + '</div>';
+      const convert = ui.convertQuote && saved && ui.convertQuote === saved.id ? C.panel(t('Create the order', 'สร้างออเดอร์'), '<form class="tb-form" data-tb-form="quote-to-order" data-id="' + esc(saved.id) + '">' +
+        '<label>' + t('Delivery date', 'วันนัดส่ง') + ' *<input name="delivery_date" type="date" required value="' + esc(todayIso()) + '"></label>' +
+        '<label>' + t('Delivery', 'วิธีส่ง') + ' *<select name="delivery_method" required>' + options(DELIVERY_LABELS, 'shop_truck') + '</select></label>' +
+        '<div class="tb-form-actions"><button class="button" type="submit">' + t('Create order', 'สร้างออเดอร์') + '</button><button class="button secondary" type="button" data-tb="q-accept-cancel">' + t('Cancel', 'ยกเลิก') + '</button></div></form>') : '';
+      const printHead = '<div class="tb-print-only"><h2>' + t('Quotation', 'ใบเสนอราคา') + ' ' + esc(saved ? saved.id : '') + '</h2><p>' + esc(t('Customer: ', 'ลูกค้า: ') + (ui.draft.customer || '—') + ' · ' + t('Date: ', 'วันที่: ') + nowLabel(saved ? saved.created_at : new Date().toISOString())) + '</p></div>';
+      return head + actions + convert + '<section class="panel tb-quote tb-print-area">' + printHead + quoteEditor(ui.draft, readOnly) + '</section>';
+    }
+    const list = visibleQuotes().sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
+    const q = ui.quoteSearch.trim().toLowerCase();
+    const shown = q ? list.filter((x) => String(x.id).toLowerCase().includes(q) || String(x.customer || '').toLowerCase().includes(q)) : list;
+    const toolbar = '<div class="tb-toolbar">' + (canEditQuotes() ? '<button type="button" class="button" data-tb="q-new">+ ' + t('New quotation', 'สร้างใบเสนอราคา') + '</button>' : '') + (list.length ? quoteExportMenu(null) : '') + '</div>' +
+      (list.length ? '<label class="tb-search">' + t('Search customer or QT number', 'ค้นหาชื่อลูกค้าหรือเลข QT') + '<input id="tb-quote-search" type="search" value="' + esc(ui.quoteSearch) + '" autocomplete="off"></label>' : '');
+    if (!list.length) return head + toolbar + needsData(isSales() ? t('You have no quotations yet.', 'ยังไม่มีใบเสนอราคาของคุณ') : t('No quotations yet.', 'ยังไม่มีใบเสนอราคา'));
+    const seeCost = canSeeCost();
+    const statusLabel = (x) => x.status === 'accepted' ? '<span class="pill good">' + t('Accepted', 'ลูกค้าตกลง') + (x.order_id ? ' · ' + esc(x.order_id) : '') + '</span>' : '<span class="pill">' + t('Sent', 'เสนอแล้ว') + '</span>';
+    const rows = shown.map((x) => {
+      const s = x.totals || {};
+      const floorCell = s.passesFloor === null || s.passesFloor === undefined ? '<span class="pill warn">' + t('No cost', 'ไม่มีต้นทุน') + '</span>' : s.passesFloor ? '<span class="pill good">✓ ' + t('Passes', 'ผ่าน') + '</span>' : '<span class="pill bad">✗ ' + t('Below floor', 'ต่ำกว่า floor') + '</span>';
+      return '<tr><td><button type="button" class="row-action" data-tb="q-open" data-id="' + esc(x.id) + '">' + esc(x.id) + '</button><small>' + esc(nowLabel(x.created_at)) + '</small></td><td>' + esc(x.customer || '—') + '<small>' + esc(x.owner ? C.personName(x.owner) : '') + '</small></td><td>' + (s.totalPrice === null || s.totalPrice === undefined ? '—' : C.money(s.totalPrice)) + '</td>' +
+        (seeCost ? '<td>' + (s.margin === null || s.margin === undefined ? '—' : C.pct(s.margin)) + '</td>' : '') + '<td>' + floorCell + (s.linesOverCeiling ? ' <span class="pill bad">' + C.num(s.linesOverCeiling) + t(' over ceiling', ' เกินเพดาน') + '</span>' : '') + '</td><td>' + statusLabel(x) + '</td></tr>';
+    });
+    return head + toolbar + C.panel(t('Quotation history', 'ใบเสนอราคาย้อนหลัง'), C.table([t('Quotation', 'เลขที่'), t('Customer', 'ลูกค้า'), t('Total', 'ราคารวม')].concat(seeCost ? [t('Margin', 'Margin')] : [], [t('Floor / ceiling', 'Floor / เพดาน'), t('Status', 'สถานะ')]), rows));
+  }
+
+  /* Live update while typing: recompute, then rewrite only the computed cells
+     and the totals, so the field being typed in keeps focus. */
+  function quoteLive() {
+    const d = ui.draft;
+    if (!d) return;
+    const seeCost = canSeeCost(), p = priceDraft(d);
+    p.lines.forEach((l, i) => {
+      const c = lineComputed(l, seeCost);
+      const set = (id, html) => { const el = document.getElementById(id); if (el) el.innerHTML = html; };
+      set('tb-ql-total-' + i, c.total); set('tb-ql-margin-' + i, c.margin); set('tb-ql-warn-' + i, c.warn);
+      const row = document.getElementById('tb-ql-total-' + i)?.closest('tr');
+      if (row) { row.classList.toggle('tb-qline-bad', c.tone === 'bad'); row.classList.toggle('tb-qline-warn', c.tone === 'warn'); }
+    });
+    const box = document.getElementById('tb-quote-totals');
+    if (box) box.innerHTML = totalsHtml(p, seeCost);
+  }
+
+  function saveQuote() {
+    const d = ui.draft;
+    if (!d || !canEditQuotes()) return;
+    if (!d.customer.trim()) return C.toast(t('Enter the customer.', 'ใส่ชื่อลูกค้า'));
+    if (!d.lines.length) return C.toast(t('Add at least one line.', 'เพิ่มอย่างน้อย 1 บรรทัด'));
+    const r = draftRules(d), p = priceDraft(d);
+    const existing = d.id ? S().get('quotes', d.id) : null;
+    const quote = S().save('quotes', {
+      ...(existing || {}), id: d.id || undefined, customer: d.customer.trim(), owner: d.owner || '', status: existing?.status || 'sent', labour_hours: d.labour_hours,
+      rules_used: { ...p.rulesUsed, markup_by_group: { ...r.markup_by_group } },
+      totals: { partsPrice: p.partsPrice, labourPrice: p.labourPrice, labourRate: p.labourRate, totalPrice: p.totalPrice, totalCost: p.totalCost, floor: p.floor, margin: p.margin, passesFloor: p.passesFloor, linesBelowFloor: p.linesBelowFloor, linesOverCeiling: p.linesOverCeiling },
+    });
+    for (const old of quoteLines(quote.id)) S().remove('quote_lines', old.id);
+    p.lines.forEach((l, i) => S().save('quote_lines', {
+      id: quote.id + '-L' + (i + 1), quote_id: quote.id, pos: i + 1, kind: l.kind, sku: l.sku, name: d.lines[i].name || productLabel(l.sku), unit: d.lines[i].unit || productUnit(l.sku),
+      qty: l.qty, unit_price: l.unit_price, unit_price_override: d.lines[i].unit_price ?? null, unit_cost: l.unit_cost, market_ref: l.market_ref, markup: l.markup,
+      line_price: l.line_price, line_cost: l.line_cost, floor: l.floor, ceiling: l.ceiling, below_floor: l.belowFloor, over_ceiling: l.overCeiling,
+    }));
+    if (!existing) S().addStatusEvent({ entity_type: 'quote', entity_id: quote.id, from: null, to: 'sent', by: actor() });
+    ui.quoteOpen = quote.id; ui.draft = draftFromQuote(S().get('quotes', quote.id));
+    C.toast(t('Quotation saved: ', 'บันทึกใบเสนอราคาแล้ว: ') + quote.id);
+    C.render();
+  }
+
+  function quoteToOrder(quoteId, v) {
+    const q = S().get('quotes', quoteId);
+    if (!q || !canEditQuotes() || q.status === 'accepted') return;
+    if (!v.delivery_date || !v.delivery_method) return C.toast(t('Delivery date and method are needed.', 'ต้องมีวันนัดส่งและวิธีส่ง'));
+    const o = S().save('orders', { customer: q.customer, owner: q.owner || '', delivery_date: v.delivery_date, delivery_method: v.delivery_method, status: 'received', payment: 'unpaid', total: q.totals?.totalPrice === null || q.totals?.totalPrice === undefined ? null : Math.round(q.totals.totalPrice * 100) / 100, quote_id: q.id });
+    S().addStatusEvent({ entity_type: 'order', entity_id: o.id, from: null, to: 'received', by: actor(), note: t('From quotation ', 'จากใบเสนอราคา ') + q.id });
+    S().save('quotes', { ...q, status: 'accepted', order_id: o.id });
+    S().addStatusEvent({ entity_type: 'quote', entity_id: q.id, from: q.status, to: 'accepted', by: actor(), note: o.id });
+    ui.convertQuote = ''; ui.draft = null;
+    C.toast(t('Order created: ', 'สร้างออเดอร์แล้ว: ') + o.id);
+    C.render();
+  }
+
+  /* Stored times are UTC; a date for people is the local calendar day. */
+  function localDay(iso) { const d = new Date(iso); return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString('en-CA'); }
+  const r2 = (n) => (n === null || n === undefined || n === '' ? n : Math.round(Number(n) * 100) / 100);
+  function csvCell(v) { const s = String(v ?? ''); return '"' + (/^[=+@\-\t\r]/.test(s) ? "'" : '') + s.replace(/"/g, '""') + '"'; }
+  function quoteCsv(ids) {
+    const seeCost = canSeeCost();
+    const head = ['quote', 'date', 'customer', 'salesperson', 'status', 'line', 'sku', 'name', 'qty', 'unit', 'unit_price', 'line_total'].concat(seeCost ? ['unit_cost', 'line_cost', 'floor'] : [], ['ceiling', 'below_floor', 'over_ceiling']);
+    const rows = [head];
+    for (const id of ids) {
+      const q = S().get('quotes', id);
+      if (!q) continue;
+      for (const l of quoteLines(id)) rows.push([q.id, localDay(q.created_at), q.customer, q.owner ? C.personName(q.owner) : '', q.status, l.pos, l.sku, l.name, l.qty, l.unit, r2(l.unit_price), r2(l.line_price)].concat(seeCost ? [r2(l.unit_cost), r2(l.line_cost), r2(l.floor)] : [], [r2(l.ceiling), l.below_floor ? 'yes' : 'no', l.over_ceiling ? 'yes' : 'no']));
+      if (q.labour_hours) rows.push([q.id, localDay(q.created_at), q.customer, q.owner ? C.personName(q.owner) : '', q.status, 'labour', '', 'labour hours', q.labour_hours, 'h', r2(q.totals?.labourRate), r2(q.totals?.labourPrice)].concat(seeCost ? ['', '', ''] : [], ['', '', '']));
+    }
+    return '﻿' + rows.map((r) => r.map(csvCell).join(',')).join('\r\n') + '\r\n';
+  }
+  function quoteSummaryCsv() {
+    const seeCost = canSeeCost();
+    const rows = [['quote', 'date', 'customer', 'salesperson', 'status', 'total'].concat(seeCost ? ['total_cost', 'floor', 'margin'] : [], ['passes_floor', 'lines_over_ceiling', 'order'])];
+    for (const q of visibleQuotes()) {
+      const s = q.totals || {};
+      rows.push([q.id, localDay(q.created_at), q.customer, q.owner ? C.personName(q.owner) : '', q.status, r2(s.totalPrice)].concat(seeCost ? [r2(s.totalCost), r2(s.floor), s.margin === null || s.margin === undefined ? '' : Math.round(s.margin * 10000) / 10000] : [], [s.passesFloor === null || s.passesFloor === undefined ? 'unknown' : s.passesFloor ? 'yes' : 'no', s.linesOverCeiling || 0, q.order_id || '']));
+    }
+    return '﻿' + rows.map((r) => r.map(csvCell).join(',')).join('\r\n') + '\r\n';
+  }
+
+  function addQuoteLine() {
+    if (!ui.draft || !canEditQuotes()) return;
+    const box = document.getElementById('tb-q-sku'), qtyBox = document.getElementById('tb-q-qty');
+    const sku = String(box?.value || '').trim().toUpperCase(), qty = Number(qtyBox?.value);
+    if (!sku) return;
+    if (!C.bySku(sku)) return C.toast(t('Unknown SKU: ', 'ไม่พบรหัสสินค้า: ') + sku);
+    if (!(qty > 0)) return C.toast(t('Quantity must be more than 0.', 'จำนวนต้องมากกว่า 0'));
+    const facts = lineFacts(sku), service = SQ().isService(sku);
+    /* A service has no markup: its price starts at the median price it really
+       sold for (when there is one), and can be changed. */
+    const startPrice = service && facts.market_ref !== null ? Math.round(facts.market_ref * 100) / 100 : null;
+    ui.draft.lines.push({ kind: service ? 'service' : 'item', sku, qty, unit_price: startPrice, unit_cost: facts.unit_cost, market_ref: facts.market_ref, name: facts.name, unit: facts.unit });
+    C.render();
+    requestAnimationFrame(() => document.getElementById('tb-q-sku')?.focus());
+  }
+
   /* Open another Track B page the way the nav does. */
   function goTo(tab) {
     if (!(ROLE_TABS[role()] || []).includes(tab)) return;
@@ -664,6 +912,38 @@
       e.preventDefault();
       submitForm(form);
     });
+    /* Quote editor: every keystroke updates the draft and the figures in place. */
+    const onQuoteField = (e) => {
+      const el = e.target.closest && e.target.closest('[data-tb-q]');
+      if (!el || !ui.draft) return;
+      const key = el.dataset.tbQ, d = ui.draft;
+      if (key === 'customer') d.customer = el.value;
+      else if (key === 'owner') d.owner = el.value;
+      else if (key === 'labour_hours') d.labour_hours = Math.max(0, Number(el.value) || 0);
+      else {
+        const line = d.lines[Number(el.dataset.i)];
+        if (!line) return;
+        if (key === 'qty') line.qty = Math.max(0, Number(el.value) || 0);
+        if (key === 'unit_price') line.unit_price = el.value.trim() === '' ? null : Math.max(0, Number(el.value) || 0);
+      }
+      quoteLive();
+    };
+    document.addEventListener('input', onQuoteField);
+    document.addEventListener('change', (e) => { if (e.target.matches && e.target.matches('select[data-tb-q]')) onQuoteField(e); });
+    let quoteTimer = null;
+    document.addEventListener('input', (e) => {
+      if (e.target.id !== 'tb-quote-search') return;
+      clearTimeout(quoteTimer);
+      quoteTimer = setTimeout(() => {
+        ui.quoteSearch = e.target.value;
+        C.render();
+        const box = document.getElementById('tb-quote-search');
+        if (box) { box.focus(); box.setSelectionRange(box.value.length, box.value.length); }
+      }, 200);
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && (e.target.id === 'tb-q-sku' || e.target.id === 'tb-q-qty')) { e.preventDefault(); addQuoteLine(); }
+    });
     let ordersTimer = null;
     document.addEventListener('input', (e) => {
       if (e.target.id !== 'tb-orders-search') return;
@@ -700,6 +980,22 @@
       if (action === 'orders-view') { ui.ordersView = b.dataset.view; C.render(); return; }
       if (action === 'new-open') { ui.newForm = b.dataset.kind; C.render(); requestAnimationFrame(() => document.querySelector('form[data-tb-form$="-new"] input')?.focus()); return; }
       if (action === 'new-close') { ui.newForm = ''; ui.poPrefill = null; C.render(); return; }
+      if (action === 'q-new') { if (!canEditQuotes()) return; ui.quoteOpen = 'new'; ui.draft = newDraft(); ui.convertQuote = ''; C.render(); window.scrollTo(0, 0); return; }
+      if (action === 'q-open') { ui.quoteOpen = b.dataset.id; ui.draft = null; ui.convertQuote = ''; C.render(); window.scrollTo(0, 0); return; }
+      if (action === 'q-close') { ui.quoteOpen = ''; ui.draft = null; ui.convertQuote = ''; C.render(); return; }
+      if (action === 'q-add') { addQuoteLine(); return; }
+      if (action === 'q-remove') { if (!ui.draft || !canEditQuotes()) return; ui.draft.lines.splice(Number(b.dataset.i), 1); C.render(); return; }
+      if (action === 'q-save') { saveQuote(); return; }
+      if (action === 'q-accept') { ui.convertQuote = b.dataset.id; C.render(); requestAnimationFrame(() => document.querySelector('form[data-tb-form="quote-to-order"] input')?.focus()); return; }
+      if (action === 'q-accept-cancel') { ui.convertQuote = ''; C.render(); return; }
+      if (action === 'q-csv' || action === 'q-csv-all' || action === 'q-print') {
+        b.closest('details')?.removeAttribute('open');
+        if (action === 'q-print') { root.print(); return; }
+        const day = todayIso();
+        if (action === 'q-csv') C.download('quotation-' + b.dataset.id + '-' + day + '.csv', quoteCsv([b.dataset.id]), 'text/csv;charset=utf-8');
+        else C.download('quotations-' + day + '.csv', quoteSummaryCsv(), 'text/csv;charset=utf-8');
+        return;
+      }
       if (action === 'stock-tab') { ui.stockTab = b.dataset.tabId; C.render(); return; }
       if (action === 'goto') { goTo(b.dataset.target); return; }
       if (action === 'po-from-stock') {
@@ -722,8 +1018,9 @@
 
   /* ---------- public ---------- */
 
-  const VIEWS = { orders: ordersView, stock: stockView, costs: costsView };
+  const VIEWS = { orders: ordersView, quotes: quotesView, stock: stockView, costs: costsView };
   enable('orders', ['management', 'supervisor', 'sales']);
+  enable('quotes', ['management', 'supervisor', 'sales']);
   enable('stock', ['management', 'supervisor']);
   enable('costs', ['management', 'supervisor']);
 

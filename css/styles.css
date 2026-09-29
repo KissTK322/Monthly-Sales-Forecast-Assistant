@@ -661,3 +661,38 @@ html[data-theme=dark] .fc-spark-band{opacity:.3}
 .tb-row-low td:first-child{box-shadow:inset 4px 0 0 var(--status-warning)}
 .tb-gap-list{margin:0 0 var(--space-3);padding-left:18px;display:grid;gap:4px;font-size:14px}
 @media(max-width:700px){.tb-order-item{grid-template-columns:1fr auto}.tb-order-item .tb-next{grid-column:1/-1}}
+
+/* --- Track B: quotations --- */
+.tb-qhead{margin:0 0 var(--space-3)}
+.tb-qadd{display:flex;flex-wrap:wrap;gap:var(--space-2) var(--space-3);align-items:end;margin:0 0 var(--space-3);padding:var(--space-3);background:var(--nav-hover-bg);border-radius:var(--radius-md)}
+.tb-qadd label{flex:1 1 220px;margin:0}
+.tb-qadd label:nth-of-type(2){flex:0 1 110px}
+.tb-qtable td small{display:block;margin-top:3px;font-size:11.5px}
+.tb-qline-bad td:first-child{box-shadow:inset 4px 0 0 var(--status-critical)}
+.tb-qline-warn td:first-child{box-shadow:inset 4px 0 0 var(--status-warning)}
+.tb-warn{margin:0;padding-left:16px;font-size:12.5px;color:var(--status-critical);min-width:180px}
+.tb-qline-warn .tb-warn{color:var(--fc-fair-ink)}
+.tb-ok{color:var(--status-good);font-weight:700;font-size:13px}
+.tb-icon{min-width:44px;min-height:44px;padding:0}
+.tb-quote-totals{margin-top:var(--space-4);display:grid;gap:var(--space-2);max-width:560px;margin-left:auto}
+.tb-totals{margin:0;display:grid;gap:4px}
+.tb-totals div{display:flex;justify-content:space-between;gap:var(--space-3);padding:6px 0;border-bottom:1px solid var(--line)}
+.tb-totals dt{color:var(--muted)}
+.tb-totals dd{margin:0;font-variant-numeric:tabular-nums;text-align:right}
+.tb-verdict{margin:0;padding:10px 14px;border-radius:var(--radius-md);font-weight:700}
+.tb-verdict.good{background:var(--fc-good-bg);color:var(--fc-good-ink)}
+.tb-verdict.warn{background:var(--fc-fair-bg);color:var(--fc-fair-ink)}
+.tb-verdict.bad{background:var(--fc-bad-bg);color:var(--fc-bad-ink)}
+.tb-accept{background:var(--status-good);border-color:var(--status-good)}
+.tb-print-only{display:none}
+@media print{
+ header,nav,#nav,#controls,footer,#toast,.skip,.tb-no-print,.tb-qadd,.tb-icon,.demo-bar{display:none!important}
+ body,.shell,.app-layout{background:#fff!important;color:#000!important;padding:0!important;margin:0!important;display:block!important}
+ .heading{display:none}
+ .tb-print-only{display:block}
+ .tb-print-area{border:0!important;box-shadow:none!important;padding:0!important}
+ .tb-print-area input,.tb-print-area select{border:0!important;background:none!important;padding:0!important;min-height:0!important;color:#000!important;-webkit-appearance:none;appearance:none}
+ .tb-print-area .table-wrap{overflow:visible!important}
+ .tb-qtable{font-size:11px;width:100%}
+ @page{size:A4;margin:14mm}
+}

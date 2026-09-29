@@ -1272,6 +1272,7 @@ window.TrackB?.init({
  personName:id=>{const p=data.salespeople.find(x=>x.id===id);return p?name(p):id},
  lastSaleDate:()=>{let last='';for(const r of data.sales)if(r.date>last)last=r.date;return last},
  groupLabel,isUnlocked:()=>unlocked,
+ round2:n=>n===null||n===undefined?n:Math.round(n*100)/100,
  customerNames:()=>[...new Set(data.customers.map(c=>name(c)).filter(Boolean))].sort((x,y)=>x.localeCompare(y,'th')),
 });
 render();
