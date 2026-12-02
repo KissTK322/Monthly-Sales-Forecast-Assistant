@@ -49,3 +49,22 @@ test('adding the same deposits file twice does not add the deposit twice', () =>
   assert.strictEqual(twice.adjustments.length, 1);
   assert.strictEqual(twice.importSummary.duplicateDocuments, 1);
 });
+
+/* Express printed HS6910/2323 twice in one cash file, each time with a
+   different customer and salesperson. Both copies stay (Express's footer
+   counts both), the second becomes "... (2)", and the import is flagged
+   for review instead of failing validation. */
+test('one invoice number with two different headers in the same file is kept as two documents', () => {
+  const second = [
+    '"10/10/2569","HS6910/0001","C002","ลูกค้าทดสอบสอง","02","1","","100.00","0.00","100.00","0.00","100.00","0.00","0.00"',
+    '"","1","01-101 -  ทดสอบสินค้า","1.00","เมตร","100.00","","100.00"',
+  ];
+  const text = cashFile(invoice('10/10/2569', 'HS6910/0001', '100.00'), second);
+  const dataset = ExpressCsvImporter.buildDataset([{ name: 'cash.csv', text }]);
+  assert.deepStrictEqual(dataset.sales.map((s) => s.invoice), ['HS6910/0001', 'HS6910/0001 (2)']);
+  assert.strictEqual(dataset.sales.reduce((sum, s) => sum + s.amount, 0), 200);
+  assert.strictEqual(dataset.importSummary.unresolvedRows.length, 1);
+  assert.match(dataset.importSummary.unresolvedRows[0].reason, /HS6910\/0001 \(2\)/);
+  const Engine = require('../js/engine.js');
+  assert.doesNotThrow(() => (Engine.validate || globalThis.ForecastEngine.validate)(dataset));
+});

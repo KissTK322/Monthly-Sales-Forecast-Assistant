@@ -247,6 +247,26 @@
       return true;
     }
 
+    /* Express occasionally prints one invoice number twice in the same file
+       with a different customer, salesperson or date (seen: HS6910/2323).
+       Both are kept, since Express's own footer total counts both, but the
+       later one gets a suffix (" (2)") so each document has one header, and
+       the case is listed under rows needing review instead of failing the
+       whole import. */
+    const headerOf = new Map();
+    function documentNumber(number, signature, fileName, line) {
+      const key = fileName + '|' + number;
+      const seen = headerOf.get(key);
+      if (!seen) { headerOf.set(key, { signatures: [signature] }); return number; }
+      const at = seen.signatures.indexOf(signature);
+      if (at === 0) return number;
+      if (at > 0) return `${number} (${at + 1})`;
+      seen.signatures.push(signature);
+      const renamed = `${number} (${seen.signatures.length})`;
+      unresolved.push({ file: fileName, line, reason: `Invoice number ${number} appears again with a different customer, salesperson or date; imported separately as ${renamed}` });
+      return renamed;
+    }
+
     function ensureCustomer(id, name) {
       const customerName = clean(name) || clean(id) || 'Unknown customer';
       const customerId = clean(id) || stableId(customerName, 'EXP-C');
@@ -337,7 +357,9 @@
         if (date && /^HS/i.test(clean(row[1]))) {
           if (isRepeat('sale', clean(row[1]), document.name)) { context = null; return; }
           const customer = ensureCustomer(row[2], row[3]);
-          context = { type: 'cash', date, invoice: clean(row[1]), customer, salesperson: ensureSalesperson(row[4]) };
+          const salesperson = ensureSalesperson(row[4]);
+          const invoice = documentNumber(clean(row[1]), [date, customer, salesperson].join('|'), document.name, index + 1);
+          context = { type: 'cash', date, invoice, customer, salesperson };
           return;
         }
         if (context && !clean(row[0]) && /^\d+$/.test(clean(row[1]))) {
@@ -366,7 +388,9 @@
           const customerName = clean(row[2]);
           const existingId = customerByName.get(customerName.toLowerCase());
           const customer = ensureCustomer(existingId || stableId(customerName, 'EXP-C'), customerName);
-          context = { type: 'credit', date, invoice: clean(row[1]), customer, salesperson: ensureSalesperson(row[3]) };
+          const salesperson = ensureSalesperson(row[3]);
+          const invoice = documentNumber(clean(row[1]), [date, customer, salesperson].join('|'), document.name, index + 1);
+          context = { type: 'credit', date, invoice, customer, salesperson };
           return;
         }
         if (context && !clean(row[0]) && /^\d+$/.test(clean(row[1]))) {
